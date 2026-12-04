@@ -531,10 +531,26 @@ def init_julia():
     ``prime_julia_environment`` runs first to redirect the Julia depot
     into the active venv/conda env (so all users of a shared install
     see the same cache) and to apply the macOS SSL workaround.
+
+    The real Julia binary is located explicitly (unless
+    ``PYTHON_JULIACALL_EXE`` or ``PYTHON_JULIACALL_PROJECT`` is already
+    set) so that a stale Julia installation in the environment is not
+    picked up by mistake.
     """
+    import os
     import subprocess
     prime_julia_environment()
     try:
+        if not (os.environ.get('PYTHON_JULIACALL_EXE') or
+                os.environ.get('PYTHON_JULIACALL_PROJECT')):
+            import juliapkg
+            launcher = juliapkg.executable()
+            bindir = subprocess.run(
+                [launcher, '--startup-file=no', '-e', 'print(Sys.BINDIR)'],
+                check=True, capture_output=True, encoding='utf8'
+            ).stdout.strip()
+            os.environ['PYTHON_JULIACALL_EXE'] = os.path.join(bindir, 'julia')
+            os.environ['PYTHON_JULIACALL_PROJECT'] = juliapkg.project()
         from juliacall import Main
     except subprocess.CalledProcessError as error:
         details = []
