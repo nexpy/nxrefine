@@ -16,7 +16,7 @@ from nexpy.gui.utils import (confirm_action, format_mtime, get_mtime,
 from nexpy.gui.widgets import NXDialog, NXPlainTextEdit, NXScrollArea, NXWidget
 from nexusformat.nexus import NeXusError, nxgetconfig
 
-from nxrefine.nxserver import NXServer
+from nxrefine.nxserver import NXServer, workflow_processes
 
 
 def show_dialog():
@@ -227,33 +227,21 @@ class ServerDialog(NXDialog):
     def show_processes(self):
         self.reset_buttons()
         self.pushbutton['Server Processes'].setChecked(True)
-        patterns = ['nxcombine', 'nxfind', 'nxlink', 'nxload',
-                    'nxmax', 'nxpdf', 'nxprepare', 'nxreduce', 'nxrefine',
-                    'nxsum', 'nxtransform']
-        qstat = self.server.directory / 'nxqstat.sh'
         if self.server_type == 'multinode':
+            qstat = self.server.directory / 'nxqstat.sh'
             if qstat.exists():
                 command = f'bash {qstat}'
             else:
-                # Lists the blocks Parsl has submitted, including any left
-                # behind by a server that was killed
                 command = 'qstat -u $USER | grep -e Job -e parsl'
+            process = subprocess.run(command, shell=True,
+                                     stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE)
+            if process.returncode != 0:
+                text = process.stderr.decode()
+            else:
+                text = process.stdout.decode()
         else:
-            command = f"ps auxww | grep -e {' -e '.join(patterns)}"
-        process = subprocess.run(command, shell=True, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE)
-        if process.returncode != 0:
-            text = process.stderr.decode()
-        elif self.server_type == 'multinode':
-            text = process.stdout.decode()
-        else:
-            skip = ('grep', 'spawn_main', 'resource_tracker',
-                    'process_worker_pool')
-            lines = [line for line in sorted(
-                process.stdout.decode().split('\n')) if line
-                     and not any(s in line for s in skip)]
-            lines = [line[line.index('nx'):] for line in lines]
-            text = '\n'.join(set(lines))
+            text = '\n'.join(workflow_processes())
         if text != self.current_text:
             self.text_box.setPlainText(text)
         self.current_text = text

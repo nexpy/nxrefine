@@ -50,6 +50,43 @@ LOCK_TIMEOUT = 10
 LOCK_EXPIRY = 60
 STATUS_INTERVAL = 600
 CONTROL_COMMANDS = ('stop', 'resume', 'abort')
+WORKFLOW_COMMANDS = ('nxcombine', 'nxfind', 'nxlink', 'nxload', 'nxmax',
+                     'nxparent', 'nxpdf', 'nxprepare', 'nxready', 'nxreduce',
+                     'nxrefine', 'nxsum', 'nxtransform')
+
+
+def workflow_command(cmdline):
+    """Return a workflow command line as a string, or None.
+
+    A process is a workflow command only if the program it runs, or the
+    script passed to a Python interpreter, is named exactly as one of
+    WORKFLOW_COMMANDS. Matching on the executable rather than on the whole
+    command line excludes shells, conda and nexpy processes whose paths or
+    arguments merely contain a command name. The returned string starts at
+    the command name, with any interpreter or directory prefix removed.
+    """
+    if not cmdline:
+        return None
+    program = Path(cmdline[0]).name
+    if program.startswith('python') and len(cmdline) > 1:
+        name = Path(cmdline[1]).name
+        arguments = cmdline[2:]
+    else:
+        name = program
+        arguments = cmdline[1:]
+    if name in WORKFLOW_COMMANDS:
+        return ' '.join([name] + list(arguments))
+    return None
+
+
+def workflow_processes():
+    """Return the sorted command lines of the running workflow commands."""
+    commands = set()
+    for process in psutil.process_iter(['cmdline']):
+        command = workflow_command(process.info['cmdline'])
+        if command:
+            commands.add(command)
+    return sorted(commands)
 
 
 def task_matches(name, sample, label, scan):
