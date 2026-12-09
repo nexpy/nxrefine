@@ -30,6 +30,7 @@ from qtpy import QtCore
 
 from . import __version__
 from .nxbeamline import get_beamline
+from .nxcatalog import NXCatalog
 from .nxdatabase import NXDatabase
 from .nxparent import NXParent, settings_equal
 from .nxrefine import NXRefine
@@ -1382,6 +1383,7 @@ class NXReduce(QtCore.QObject):
                 f"{self.name}: '{task}' complete ({elapsed_time:g} seconds)")
         except Exception as error:
             self.log(str(error))
+        self.update_catalog()
 
     def record_fail(self, task):
         """Record that a task has failed in the database """
@@ -1392,6 +1394,20 @@ class NXReduce(QtCore.QObject):
             self.log(f"'{task}' failed ({elapsed_time:g} seconds)")
         except Exception as error:
             self.log(str(error))
+        self.update_catalog()
+
+    def update_catalog(self):
+        """Refresh the row of this scan file in the catalog.
+
+        Nothing is done if the catalog has not been built. A failure to
+        update the catalog is logged and never stops the workflow.
+        """
+        try:
+            catalog = NXCatalog.find()
+            if catalog is not None:
+                catalog.update_file(self.wrapper_file)
+        except Exception as error:
+            self.log(f"Catalog not updated: {error}")
 
     def nxload(self):
         """Perform nxload operation in the workflow.
