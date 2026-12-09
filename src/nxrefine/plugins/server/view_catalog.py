@@ -14,8 +14,8 @@ from nexpy.gui.utils import report_error
 from nexpy.gui.widgets import NXDialog, NXLabel, NXLineEdit, NXPushButton
 from nexusformat.nexus import NeXusError
 
-from nxrefine.nxcatalog import CATALOG_FILE, NXCatalog
-from nxrefine.nxdatabase import DONE, IN_PROGRESS, NXDatabase
+from nxrefine.nxcatalog import CATALOG_FILE, NXCatalog, file_summary
+from nxrefine.nxdatabase import DONE, IN_PROGRESS, NOT_STARTED, NXDatabase
 from nxrefine.nxsettings import NXSettings
 
 from . import manage_workflows
@@ -39,6 +39,8 @@ PARENT_COLUMNS = (('Experiment', 'experiment'), ('Sample', 'sample'),
 
 DONE_COLOR = QtGui.QColor(190, 235, 190)
 IN_PROGRESS_COLOR = QtGui.QColor(255, 235, 160)
+PARTIAL_COLOR = QtGui.QColor(255, 205, 150)
+MISSING_COLOR = QtGui.QColor(245, 175, 175)
 
 
 def show_dialog():
@@ -84,17 +86,52 @@ class CatalogModel(QtCore.QAbstractTableModel):
                 and role == QtCore.Qt.DisplayRole):
             return self.columns[section][0]
 
+    @staticmethod
+    def file_color(status, present, missing):
+        """Return the background color for the external files of a task.
+
+        The color is green if all the files are present, orange if some
+        are missing and red if none are present but the task has been
+        started. A task that has not been started and has no files has no
+        color.
+        """
+        if present and not missing:
+            return DONE_COLOR
+        elif present:
+            return PARTIAL_COLOR
+        elif status != NOT_STARTED:
+            return MISSING_COLOR
+        return None
+
+    @staticmethod
+    def file_tooltip(present, missing):
+        """Return the tooltip listing the external files of a task."""
+        if not present:
+            return 'No external files found'
+        total = len(present) + len(missing)
+        tooltip = f"Present ({len(present)} of {total}): {', '.join(present)}"
+        if missing and len(missing) <= 3:
+            tooltip += f"\nMissing: {', '.join(missing)}"
+        return tooltip
+
     def data(self, index, role=QtCore.Qt.DisplayRole):
         if not index.isValid():
             return None
         key = self.columns[index.column()][1]
         value = self.rows[index.row()][key]
         if key in NXDatabase.task_names:
+            files = file_summary(self.rows[index.row()].get('files'), key)
             if role == QtCore.Qt.DisplayRole:
                 return {DONE: '✓', IN_PROGRESS: '◐'}.get(value, '')
             elif role == QtCore.Qt.BackgroundRole:
+                if files is not None:
+                    return self.file_color(value, *files)
                 return {DONE: DONE_COLOR,
                         IN_PROGRESS: IN_PROGRESS_COLOR}.get(value)
+            elif role == QtCore.Qt.ToolTipRole:
+                if files is not None:
+                    return self.file_tooltip(*files)
+                return None
             elif role == QtCore.Qt.TextAlignmentRole:
                 return QtCore.Qt.AlignCenter
             elif role == QtCore.Qt.UserRole:

@@ -5,9 +5,9 @@ import sqlite3
 import pytest
 from nexusformat.nexus import (NeXusError, NXdata, NXentry, NXfield,
                                NXinstrument, NXparameters, NXprocess,
-                               NXsample, nxopen)
+                               NXsample, NXsubentry, nxopen)
 
-from nxrefine.nxcatalog import NXCatalog
+from nxrefine.nxcatalog import FILE_TASKS, NXCatalog, file_summary
 from nxrefine.nxdatabase import DONE, NOT_STARTED, NXDatabase
 
 
@@ -394,3 +394,88 @@ def test_search_syntax():
     assert parse_query('a OR OR b') == [[(False, 'a')], [(False, 'b')]]
     assert parse_query('-') == [[(False, '-')]]
     assert parse_query('"F d -3 m"') == [[(False, 'fd-3m')]]
+
+
+def scan_files(catalog, scan='100K'):
+    scans = {s['scan']: s for s in catalog.get_scans()}
+    return {task: file_summary(scans[scan]['files'], task)
+            for task in FILE_TASKS}
+
+
+def test_external_files(catalog, data_tree):
+    scan_directory = data_tree / 'exp1/sample/label/100K'
+    scan_directory.mkdir()
+    for name in ('f1.h5', 'f1_transform.nxs', 'transform.nxs',
+                 'symm_transform.nxs', 'pdf.nxs'):
+        (scan_directory / name).touch()
+    catalog.scan_tree()
+    files = scan_files(catalog)
+    assert files['nxload'] == (['f1.h5'], [])
+    assert files['nxprepare'] == ([], ['f1_mask.nxs'])
+    assert files['nxtransform'] == (['f1_transform.nxs'], [])
+    assert files['nxmasked_transform'] == ([], ['f1_masked_transform.nxs'])
+    assert files['nxcombine'] == (['transform.nxs'], [])
+    assert files['nxmasked_combine'] == ([], ['masked_transform.nxs'])
+    assert files['nxpdf'] == (['symm_transform.nxs', 'pdf.nxs'],
+                              ['total_pdf.nxs'])
+    assert files['nxmasked_pdf'][0] == []
+    assert scan_files(catalog, '200K')['nxload'] == ([], ['f1.h5'])
+    assert file_summary(None, 'nxload') is None
+    assert file_summary('{}', 'nxlink') is None
+    assert file_summary('{"tasks": {}}', 'nxprepare') is None
+
+
+def test_external_files_nxs_raw_data(catalog, data_tree):
+    scan_directory = data_tree / 'exp1/sample/label/100K'
+    scan_directory.mkdir()
+    (scan_directory / 'f1.nxs').touch()
+    catalog.scan_tree()
+    assert scan_files(catalog)['nxload'] == (['f1.nxs'], [])
+
+
+def test_external_files_copied_later(catalog, data_tree):
+    catalog.scan_tree()
+    assert scan_files(catalog)['nxtransform'] == ([], ['f1_transform.nxs'])
+    scan_directory = data_tree / 'exp1/sample/label/100K'
+    scan_directory.mkdir()
+    (scan_directory / 'f1_transform.nxs').touch()
+    counts = catalog.scan_tree()
+    assert counts['read'] == 0
+    assert scan_files(catalog)['nxtransform'] == (['f1_transform.nxs'], [])
+    (scan_directory / 'f1_transform.nxs').unlink()
+    catalog.scan_tree()
+    assert scan_files(catalog)['nxtransform'] == ([], ['f1_transform.nxs'])
+
+
+def test_external_files_updated_with_file(catalog, data_tree):
+    catalog.scan_tree()
+    scan_directory = data_tree / 'exp1/sample/label/100K'
+    scan_directory.mkdir()
+    (scan_directory / 'f1.h5').touch()
+    assert catalog.update_file(data_tree / 'exp1/sample/label/sample_100K.nxs')
+    assert scan_files(catalog)['nxload'] == (['f1.h5'], [])
+
+
+def test_external_files_not_checked_with_subentries(catalog, data_tree):
+    scan_file = data_tree / 'exp1/sample/label/sample_100K.nxs'
+    with nxopen(scan_file, 'rw') as root:
+        root['entry/mysub'] = NXsubentry()
+    catalog.scan_tree()
+    scans = {s['scan']: s for s in catalog.get_scans()}
+    assert scans['100K']['files'] is None
+    assert scans['200K']['files'] is not None
+
+
+def test_file_colors_and_tooltips():
+    view_catalog = pytest.importorskip('nxrefine.plugins.server.view_catalog')
+    model = view_catalog.CatalogModel
+    names = ['f1_transform.nxs', 'f2_transform.nxs']
+    assert model.file_color(DONE, names, []) == view_catalog.DONE_COLOR
+    assert model.file_color(NOT_STARTED, names, []) == view_catalog.DONE_COLOR
+    assert (model.file_color(DONE, names[:1], names[1:])
+            == view_catalog.PARTIAL_COLOR)
+    assert model.file_color(DONE, [], names) == view_catalog.MISSING_COLOR
+    assert model.file_color(NOT_STARTED, [], names) is None
+    assert (model.file_tooltip(names[:1], names[1:]) ==
+            'Present (1 of 2): f1_transform.nxs\nMissing: f2_transform.nxs')
+    assert model.file_tooltip([], names) == 'No external files found'

@@ -27,6 +27,12 @@ and only the path of its root needs to change. Workflow status is always
 read from the contents of the scan files and the catalog never writes into
 an experiment tree.
 
+Each scan also records which of the external files written by the
+``nxload``, ``nxprepare``, transform, combine and PDF tasks are present in its scan
+directory. The directory listing is refreshed on every update, even if the
+scan file is unchanged, since files may be copied in later. The files of
+scans with subentries are not checked.
+
 Example
 -------
     >>> from nxrefine.nxcatalog import NXCatalog
@@ -42,6 +48,7 @@ nothing is updated, if the catalog has not been built.
 """
 
 import datetime
+import json
 import os
 from pathlib import Path
 
@@ -61,6 +68,19 @@ EXPERIMENT_MARKERS = ('tasks', 'configurations')
 LATTICE_PARAMETERS = ('a', 'b', 'c', 'alpha', 'beta', 'gamma')
 DEFAULT_SCAN_PATH = '/entry/sample/temperature'
 DEFAULT_SCAN_UNITS = 'K'
+
+# External files written by the workflow tasks in the scan directory. Each
+# name is formatted with the entry name for the files of every entry, and
+# is used as it is for the files that combine the entries.
+ENTRY_FILES = {'nxprepare': ('{entry}_mask.nxs',),
+               'nxtransform': ('{entry}_transform.nxs',),
+               'nxmasked_transform': ('{entry}_masked_transform.nxs',)}
+SCAN_FILES = {'nxcombine': ('transform.nxs',),
+              'nxmasked_combine': ('masked_transform.nxs',),
+              'nxpdf': ('symm_transform.nxs', 'total_pdf.nxs', 'pdf.nxs'),
+              'nxmasked_pdf': ('masked_symm_transform.nxs',
+                               'masked_total_pdf.nxs', 'masked_pdf.nxs')}
+FILE_TASKS = ('nxload',) + tuple(ENTRY_FILES) + tuple(SCAN_FILES)
 
 
 class Root(Base):
@@ -154,6 +174,7 @@ class Scan(Base):
     mtime = Column(Float)
     size = Column(Integer)
     error = Column(Text)
+    files = Column(Text)
     nxload = Column(Integer, default=NOT_STARTED)
     nxlink = Column(Integer, default=NOT_STARTED)
     nxmax = Column(Integer, default=NOT_STARTED)
@@ -169,6 +190,69 @@ class Scan(Base):
 
     def __repr__(self):
         return f"Scan('{self.path}')"
+
+
+def list_files(scan_directory, entries):
+    """Return the external files of each task that are in a scan directory.
+
+    Parameters
+    ----------
+    scan_directory : Path
+        Directory containing the external files of a scan.
+    entries : list of str
+        Names of the entries in the scan file, e.g., ``['f1', 'f2', 'f3']``.
+
+    Returns
+    -------
+    str
+        JSON object with the entry names under ``entries`` and, under
+        ``tasks``, a pair of lists of the names of the files present and
+        missing for each task in `FILE_TASKS`. The ``nxload`` files are
+        ``<entry>.h5`` or ``<entry>.nxs``.
+    """
+    try:
+        names = {f.name for f in Path(scan_directory).iterdir()}
+    except OSError:
+        names = set()
+    tasks = {}
+    for task in FILE_TASKS:
+        if task == 'nxload':
+            expected = [next((n for n in (e + '.h5', e + '.nxs')
+                              if n in names), e + '.h5') for e in entries]
+        elif task in ENTRY_FILES:
+            expected = [name.format(entry=e) for e in entries
+                        for name in ENTRY_FILES[task]]
+        else:
+            expected = list(SCAN_FILES[task])
+        tasks[task] = [[n for n in expected if n in names],
+                       [n for n in expected if n not in names]]
+    return json.dumps({'entries': list(entries), 'tasks': tasks})
+
+
+def file_summary(files, task):
+    """Return the files of a task that are present and missing.
+
+    Parameters
+    ----------
+    files : str or None
+        Contents of the ``files`` column of a scan, as returned by
+        `list_files`.
+    task : str
+        Name of the task, which must be in `FILE_TASKS`.
+
+    Returns
+    -------
+    tuple or None
+        Lists of the names of the files that are present and missing, or
+        None if the files of the scan were not checked.
+    """
+    if not files or task not in FILE_TASKS:
+        return None
+    try:
+        present, missing = json.loads(files)['tasks'][task]
+    except (KeyError, ValueError):
+        return None
+    return present, missing
 
 
 def read_value(root, path):
@@ -694,6 +778,10 @@ class NXCatalog:
         if (scan is not None and scan.mtime == mtime and scan.size == size
                 and not scan.error):
             counts['unchanged'] += 1
+            if scan.files is not None:
+                scan.files = list_files(
+                    filepath.parent / scan.scan,
+                    json.loads(scan.files)['entries'])
         else:
             if scan is None:
                 scan = Scan(path=path)
@@ -722,6 +810,9 @@ class NXCatalog:
         scan_directory = filepath.parent / scan.scan
         scan_files = scan_directory.iterdir() if scan_directory.is_dir() else []
         status, entries = NXDatabase.get_root_status(root, scan_files)
+        has_subentries = 'entry' in root and any(root['entry'].NXsubentry)
+        scan.files = (None if has_subentries
+                      else list_files(scan_directory, entries))
         for task, value in status.items():
             setattr(scan, task, value)
         scan.n_entries = len(entries)
