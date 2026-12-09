@@ -1,5 +1,6 @@
 """Tests for the NXCatalog database of experiments, parents and scans."""
 
+import os
 import sqlite3
 
 import pytest
@@ -479,3 +480,48 @@ def test_file_colors_and_tooltips():
     assert (model.file_tooltip(names[:1], names[1:]) ==
             'Present (1 of 2): f1_transform.nxs\nMissing: f2_transform.nxs')
     assert model.file_tooltip([], names) == 'No external files found'
+
+
+@pytest.fixture
+def unreadable(tmp_path):
+    """Make directories unreadable, restoring them after the test."""
+    if os.geteuid() == 0:
+        pytest.skip("permissions are not enforced for root")
+    directories = []
+
+    def make_unreadable(directory):
+        directory.chmod(0)
+        directories.append(directory)
+    yield make_unreadable
+    for directory in reversed(directories):
+        directory.chmod(0o755)
+
+
+def test_unreadable_experiment_is_skipped(catalog, data_tree, unreadable):
+    blocked = data_tree / 'exp2'
+    (blocked / 'tasks').mkdir(parents=True)
+    unreadable(blocked)
+    counts = catalog.scan_tree()
+    assert counts['denied'] == [str(blocked)]
+    assert [e['name'] for e in catalog.get_experiments()] == ['exp1']
+    assert len(catalog.get_scans()) == 3
+
+
+def test_unreadable_folders_keep_their_rows(catalog, data_tree, unreadable):
+    catalog.scan_tree()
+    label = data_tree / 'exp1/sample/label'
+    unreadable(label)
+    counts = catalog.scan_tree()
+    assert counts['denied'] == [str(label)]
+    assert len(catalog.get_scans()) == 3
+    assert len(catalog.get_parents()) == 1
+    label.chmod(0o755)
+    unreadable(data_tree / 'exp1')
+    counts = catalog.scan_tree()
+    assert counts['denied'] == [str(data_tree / 'exp1')]
+    assert [e['name'] for e in catalog.get_experiments()] == ['exp1']
+    assert len(catalog.get_scans()) == 3
+
+
+def test_readable_tree_has_no_denied_folders(catalog):
+    assert catalog.scan_tree()['denied'] == []

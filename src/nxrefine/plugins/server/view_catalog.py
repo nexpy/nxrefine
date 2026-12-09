@@ -263,6 +263,7 @@ class CatalogDialog(NXDialog):
         self.worker = None
         self.count_message = ''
         self.scan_message = ''
+        self.denied = []
 
         self.set_layout(self.roots_layout(),
                         self.action_buttons(('Update', self.update_catalog),
@@ -432,6 +433,9 @@ class CatalogDialog(NXDialog):
         elif self.scan_message:
             message += f' - {self.scan_message}'
         self.status_message.setText(message)
+        if self.denied and row is None:
+            message += '\n\nFolders that cannot be read:\n' + '\n'.join(
+                self.denied)
         self.status_message.setToolTip(message)
 
     def update_catalog(self):
@@ -447,6 +451,7 @@ class CatalogDialog(NXDialog):
                 "Add at least one root directory"))
             return
         self.scan_message = ''
+        self.denied = []
         self.start_thread()
         self.worker = CatalogWorker(self.catalog, update=update)
         self.worker.moveToThread(self.thread)
@@ -486,6 +491,10 @@ class CatalogDialog(NXDialog):
             if counts['missing']:
                 message += (", not reachable: "
                             + ', '.join(counts['missing']))
+            self.denied = counts['denied']
+            if self.denied:
+                message += (f", {len(self.denied)} folders cannot be read "
+                            "(skipped)")
             if counts['stopped']:
                 message += " (cancelled)"
             self.scan_message = message

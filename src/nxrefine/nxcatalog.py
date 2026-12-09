@@ -50,6 +50,7 @@ nothing is updated, if the catalog has not been built.
 import datetime
 import json
 import os
+import stat
 from pathlib import Path
 
 from nexusformat.nexus import NeXusError, NXLock, nxload
@@ -227,6 +228,33 @@ def list_files(scan_directory, entries):
         tasks[task] = [[n for n in expected if n in names],
                        [n for n in expected if n not in names]]
     return json.dumps({'entries': list(entries), 'tasks': tasks})
+
+
+def list_directory(directory, denied):
+    """Return the sorted contents of a directory, or an empty list.
+
+    A directory that cannot be read, e.g., because of its permissions, is
+    appended to `denied`.
+    """
+    try:
+        return sorted(Path(directory).iterdir())
+    except OSError:
+        denied.append(Path(directory))
+        return []
+
+
+def is_directory(path, denied):
+    """Return True if a path is a directory that can be examined.
+
+    A path whose status cannot be read is appended to `denied`.
+    """
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        denied.append(Path(path))
+        return False
 
 
 def file_summary(files, task):
@@ -440,47 +468,71 @@ class NXCatalog:
         return str(Path(*Path(filepath).parts[-4:]))
 
     @staticmethod
-    def find_experiments(root):
+    def find_experiments(root, denied=None):
         """Return the experiment directories one level below a root.
 
         A directory is an experiment if it contains a ``tasks`` or
         ``configurations`` subdirectory.
+
+        Parameters
+        ----------
+        root : Path
+            Root directory.
+        denied : list, optional
+            Directories that cannot be read are appended to this list and
+            are otherwise ignored.
 
         Returns
         -------
         list of Path
             Experiment directories in alphabetical order.
         """
+        denied = [] if denied is None else denied
         experiments = []
-        for directory in sorted(Path(root).iterdir()):
-            if not directory.is_dir() or directory.name.startswith('.'):
+        for directory in list_directory(root, denied):
+            if (directory.name.startswith('.')
+                    or not is_directory(directory, denied)):
                 continue
-            if any((directory / marker).is_dir()
+            unreadable = []
+            if any(is_directory(directory / marker, unreadable)
                    for marker in EXPERIMENT_MARKERS):
                 experiments.append(directory)
+            elif unreadable:
+                denied.append(directory)
         return experiments
 
     @staticmethod
-    def find_files(experiment_directory):
+    def find_files(experiment_directory, denied=None):
         """Return the parent and scan files of an experiment.
 
         Scan files are located at ``<sample>/<label>/<sample>_<scan>.nxs``.
         Parent files are the ``*_scans.nxs`` files in the same directories.
+
+        Parameters
+        ----------
+        experiment_directory : Path
+            Experiment directory.
+        denied : list, optional
+            Directories that cannot be read are appended to this list and
+            are otherwise ignored.
 
         Returns
         -------
         tuple of lists
             Parent files and scan files.
         """
+        denied = [] if denied is None else denied
         parents, scans = [], []
-        for sample_directory in sorted(experiment_directory.iterdir()):
-            if (not sample_directory.is_dir()
-                    or sample_directory.name in EXPERIMENT_MARKERS):
+        for sample_directory in list_directory(experiment_directory, denied):
+            if (sample_directory.name in EXPERIMENT_MARKERS
+                    or not is_directory(sample_directory, denied)):
                 continue
-            for label_directory in sorted(sample_directory.iterdir()):
-                if not label_directory.is_dir():
+            for label_directory in list_directory(sample_directory, denied):
+                if not is_directory(label_directory, denied):
                     continue
-                for filepath in sorted(label_directory.glob('*.nxs')):
+                for filepath in list_directory(label_directory, denied):
+                    if filepath.suffix != '.nxs':
+                        continue
                     file_type = NXCatalog.file_type(filepath)
                     if file_type == 'parent':
                         parents.append(filepath)
@@ -615,15 +667,20 @@ class NXCatalog:
         -------
         dict
             Number of experiments, parents and scans that were read,
-            skipped as unchanged or failed, and the root directories that
-            could not be reached.
+            skipped as unchanged or failed, the root directories that
+            could not be reached, and the directories that were skipped
+            because they cannot be read. The catalog rows below a skipped
+            directory are kept.
         """
         with self.Session() as session:
             roots = [(root.id, Path(root.path)) for root in session.query(Root)]
         if not roots:
             raise NeXusError("No root directories have been defined")
-        reachable = [(i, path) for i, path in roots if path.is_dir()]
-        missing = [str(path) for _, path in roots if not path.is_dir()]
+        denied = []
+        reachable = [(i, path) for i, path in roots
+                     if is_directory(path, denied)]
+        missing = [str(path) for i, path in roots
+                   if (i, path) not in reachable]
         if not reachable:
             raise NeXusError("None of the root directories can be reached")
         if not update:
@@ -631,9 +688,10 @@ class NXCatalog:
                 for root_id, _ in reachable:
                     self._clear_root(session, session.get(Root, root_id))
                 session.commit()
-        experiments = [(root_id, directory, *self.find_files(directory))
+        experiments = [(root_id, directory,
+                        *self.find_files(directory, denied))
                        for root_id, root in reachable
-                       for directory in self.find_experiments(root)]
+                       for directory in self.find_experiments(root, denied)]
         total = sum(len(p) + len(s) for _, _, p, s in experiments)
         counts = {'experiments': len(experiments), 'read': 0,
                   'unchanged': 0, 'failed': 0, 'missing': missing}
@@ -666,8 +724,8 @@ class NXCatalog:
                 if stopped:
                     session.commit()
                     break
-                self._remove_vanished(session, experiment,
-                                      parent_files, scan_files)
+                self._remove_vanished(session, experiment, directory,
+                                      parent_files, scan_files, denied)
                 experiment.n_scans = len(scan_files)
                 experiment.n_samples = len(
                     {f.parent.parent.name for f in scan_files})
@@ -676,8 +734,9 @@ class NXCatalog:
                 session.commit()
             if not stopped:
                 self._remove_vanished_experiments(
-                    session, [i for i, _ in reachable], experiments)
+                    session, [i for i, _ in reachable], experiments, denied)
                 session.commit()
+        counts['denied'] = sorted({str(d) for d in denied})
         counts['stopped'] = stopped
         return counts
 
@@ -901,29 +960,46 @@ class NXCatalog:
             return self.relative_path(parent_file)
         return None
 
-    def _remove_vanished(self, session, experiment, parent_files, scan_files):
-        """Delete rows of an experiment whose files no longer exist."""
+    def _remove_vanished(self, session, experiment, directory, parent_files,
+                         scan_files, denied):
+        """Delete rows of an experiment whose files no longer exist.
+
+        Rows are kept if their file is in a directory that cannot be read.
+        """
         scan_paths = {self.relative_path(f) for f in scan_files}
         parent_paths = {self.relative_path(f) for f in parent_files}
+
+        def unreadable(row):
+            filepath = Path(directory, *Path(row.path).parts[1:])
+            return any(d == filepath or d in filepath.parents
+                       for d in denied)
+
         for scan in session.query(Scan).filter_by(
                 experiment_id=experiment.id):
-            if scan.path not in scan_paths:
+            if scan.path not in scan_paths and not unreadable(scan):
                 session.delete(scan)
         session.flush()
         for parent in session.query(Parent).filter_by(
                 experiment_id=experiment.id):
-            if parent.path not in parent_paths:
+            if parent.path not in parent_paths and not unreadable(parent):
                 session.delete(parent)
         session.flush()
 
     @staticmethod
-    def _remove_vanished_experiments(session, root_ids, experiments):
-        """Delete experiments that are no longer below their root."""
+    def _remove_vanished_experiments(session, root_ids, experiments, denied):
+        """Delete experiments that are no longer below their root.
+
+        Experiments are kept if their directory cannot be read.
+        """
         found = {(root_id, directory.name)
                  for root_id, directory, _, _ in experiments}
+        roots = {root.id: Path(root.path) for root in session.query(Root)}
         for experiment in session.query(Experiment).filter(
                 Experiment.root_id.in_(root_ids)):
-            if (experiment.root_id, experiment.path) in found:
+            directory = roots[experiment.root_id] / experiment.path
+            if ((experiment.root_id, experiment.path) in found
+                    or any(d == directory or d in directory.parents
+                           for d in denied)):
                 continue
             session.query(Scan).filter_by(experiment_id=experiment.id).delete()
             session.query(Parent).filter_by(
