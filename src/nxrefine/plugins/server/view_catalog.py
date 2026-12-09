@@ -175,6 +175,8 @@ class CatalogDialog(NXDialog):
         super().__init__(parent)
         self.catalog = NXCatalog(NXSettings().directory / CATALOG_FILE)
         self.worker = None
+        self.count_message = ''
+        self.scan_message = ''
 
         self.set_layout(self.roots_layout(),
                         self.action_buttons(('Update', self.update_catalog),
@@ -322,8 +324,24 @@ class CatalogDialog(NXDialog):
                                   'parent files')
         else:
             proxy, model, name = self.proxy, self.model, 'scans'
-        self.status_message.setText(
-            f'{proxy.rowCount()} of {model.rowCount()} {name}')
+        self.count_message = f'{proxy.rowCount()} of {model.rowCount()} {name}'
+        self.update_status()
+
+    def update_status(self):
+        """Show the number of rows and the file path of the selected row.
+
+        The result of the last scan of the files is shown if no row is
+        selected.
+        """
+        row = self.selected_row()
+        message = self.count_message
+        if row is not None:
+            filepath = self.catalog.get_filepath(row['root'], row['path'])
+            message += f' - {filepath}'
+        elif self.scan_message:
+            message += f' - {self.scan_message}'
+        self.status_message.setText(message)
+        self.status_message.setToolTip(message)
 
     def update_catalog(self):
         self.start_scan(update=True)
@@ -337,6 +355,7 @@ class CatalogDialog(NXDialog):
             report_error("Viewing the Catalog", NeXusError(
                 "Add at least one root directory"))
             return
+        self.scan_message = ''
         self.start_thread()
         self.worker = CatalogWorker(self.catalog, update=update)
         self.worker.moveToThread(self.thread)
@@ -378,8 +397,8 @@ class CatalogDialog(NXDialog):
                             + ', '.join(counts['missing']))
             if counts['stopped']:
                 message += " (cancelled)"
-            self.status_message.setText(
-                f"{self.status_message.text()} - {message}")
+            self.scan_message = message
+            self.update_status()
 
     def open_file(self, index):
         """Open a file in the tree.
@@ -432,6 +451,7 @@ class CatalogDialog(NXDialog):
         selected = self.selected_row() is not None
         for button in ('Manage Workflows', 'Open File'):
             self.pushbutton[button].setEnabled(selected)
+        self.update_status()
 
     def get_filepath(self, row, path):
         """Return the existing file of a catalog row, or None.
