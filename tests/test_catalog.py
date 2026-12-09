@@ -361,3 +361,36 @@ def test_workflow_path():
     assert workflow_path(parent) == 'e/s/l/s_scans.nxs'
     assert workflow_path(registered) == 'e/s/l/s_scans.nxs'
     assert workflow_path(parentless) == 'e/s/l/s_2K.nxs'
+
+
+def test_search_syntax():
+    pytest.importorskip('nexpy.gui.pyqt')
+    from nxrefine.plugins.server.view_catalog import (parse_query,
+                                                      query_matches)
+
+    def found(query, fields):
+        fields = [''.join(field.lower().split()) for field in fields]
+        return query_matches(parse_query(query), fields)
+
+    fields = ['GUP-75927', 'cno', 'bg_1_highres', '150', 'F d -3 m :2']
+    assert found('', fields)
+    assert found('cno bg_1', fields)
+    assert found('cno AND bg_1', fields)
+    assert not found('cno AND pmn', fields)
+    assert found('pmn OR cno', fields)
+    assert found('pmn AND 150 OR cno AND bg_1', fields)
+    assert not found('pmn AND 150 OR cno AND 200', fields)
+    assert not found('cno -highres', fields)
+    assert found('cno -pmn', fields)
+    assert found('-pmn', fields)
+    assert found('"f d -3 m"', fields)
+    assert found('Fd-3m', fields)
+    assert not found('"f m -3 m"', fields)
+    assert not found('Fm-3m', fields)
+    assert not found('cno -"f d -3 m"', fields)
+    assert not found('cno -Fd-3m', fields)
+    assert found('cno OR', fields)
+    assert not found('150f', fields)
+    assert parse_query('a OR OR b') == [[(False, 'a')], [(False, 'b')]]
+    assert parse_query('-') == [[(False, '-')]]
+    assert parse_query('"F d -3 m"') == [[(False, 'fd-3m')]]

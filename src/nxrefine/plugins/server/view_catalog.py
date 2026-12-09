@@ -6,6 +6,7 @@
 # The full license is in the file LICENSE.pdf, distributed with this software.
 # -----------------------------------------------------------------------------
 
+import re
 from pathlib import Path
 
 from nexpy.gui.pyqt import QtCore, QtGui, QtWidgets
@@ -111,10 +112,58 @@ class CatalogModel(QtCore.QAbstractTableModel):
             return self.rows[index.row()].get('error')
 
 
+def parse_query(text):
+    """Return the alternatives of a search string.
+
+    Words are combined with AND, which may be omitted, and alternatives are
+    separated by OR, which binds more weakly. A word starting with a minus
+    sign must be absent, and a phrase in double quotes is a single word,
+    e.g., ``cno AND bg_1 -highres OR "F d -3 m"``. The operators must be in
+    capitals. Spaces and case are ignored when matching, so ``Fm-3m``
+    and ``"F m -3 m"`` are equivalent.
+
+    Returns
+    -------
+    list
+        One list of (excluded, term) pairs for each alternative, with the
+        terms in lower case and without spaces.
+    """
+    alternatives = [[]]
+    for token in re.findall(r'-?"[^"]*"|\S+', text):
+        if token == 'OR':
+            alternatives.append([])
+        elif token != 'AND':
+            excluded = token.startswith('-') and len(token) > 1
+            term = token[1:] if excluded else token
+            term = ''.join(term.strip('"').lower().split())
+            if term:
+                alternatives[-1].append((excluded, term))
+    return [alternative for alternative in alternatives if alternative]
+
+
+def query_matches(alternatives, fields):
+    """Return True if a parsed search is satisfied by the fields of a row.
+
+    Parameters
+    ----------
+    alternatives : list
+        The result of `parse_query`.
+    fields : list of str
+        The text of each column, in lower case and without spaces. A term
+        must be within a single field.
+    """
+    if not alternatives:
+        return True
+    return any(all(any(term in field for field in fields) != excluded
+                   for excluded, term in alternative)
+               for alternative in alternatives)
+
+
 class CatalogFilter(QtCore.QSortFilterProxyModel):
     """Filter catalog rows by text, experiment and task status.
 
-    The text must match the displayed columns other than the task status.
+    The text must match the displayed columns other than the task status,
+    using the search syntax described in `parse_query`.
     """
 
     def __init__(self, parent=None):
@@ -139,11 +188,11 @@ class CatalogFilter(QtCore.QSortFilterProxyModel):
             if (self.state == 'Done') != done:
                 return False
         if self.text:
-            fields = ' '.join(
-                str(data[key]) for _, key in self.sourceModel().columns
-                if key not in NXDatabase.task_names
-                and data[key] is not None).lower()
-            return all(word in fields for word in self.text.lower().split())
+            fields = [''.join(str(data[key]).lower().split())
+                      for _, key in self.sourceModel().columns
+                      if key not in NXDatabase.task_names
+                      and data[key] is not None]
+            return query_matches(parse_query(self.text), fields)
         return True
 
 
@@ -248,6 +297,11 @@ class CatalogDialog(NXDialog):
         self.search_text = NXLineEdit(parent=self)
         self.search_text.setPlaceholderText(
             'Search sample, label, formula, space group...')
+        self.search_text.setToolTip(
+            'Words are combined with AND (optional). Use OR for '
+            'alternatives, -word to exclude a word and "double quotes" for '
+            'a phrase,\ne.g., cno AND bg_1 -highres OR "F d -3 m"\n'
+            'Case and spaces are ignored, so Fm-3m matches F m -3 m.')
         self.search_text.textChanged.connect(self.apply_filters)
         self.experiment_box = self.select_box(['All Experiments'],
                                               slot=self.apply_filters)
