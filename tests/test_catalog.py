@@ -350,3 +350,14 @@ def test_old_schema_keeps_roots(tmp_path):
     catalog = NXCatalog(database)
     assert [str(root) for root in catalog.roots] == ['/data']
     assert catalog.get_scans() == []
+
+
+def test_workflow_path():
+    pytest.importorskip('nexpy.gui.pyqt')
+    from nxrefine.plugins.server.view_catalog import workflow_path
+    parent = {'path': 'e/s/l/s_scans.nxs'}
+    registered = {'path': 'e/s/l/s_1K.nxs', 'parent_path': 'e/s/l/s_scans.nxs'}
+    parentless = {'path': 'e/s/l/s_2K.nxs', 'parent_path': None}
+    assert workflow_path(parent) == 'e/s/l/s_scans.nxs'
+    assert workflow_path(registered) == 'e/s/l/s_scans.nxs'
+    assert workflow_path(parentless) == 'e/s/l/s_2K.nxs'

@@ -28,10 +28,12 @@ from nxrefine.plugins.refine.select_files import FilesDialog
 NO_LOGS = 'No Logs'
 
 
-def show_dialog():
+def show_dialog(filename=None):
+    """Show the dialog, optionally with a scan or parent file selected."""
     try:
-        dialog = WorkflowDialog()
+        dialog = WorkflowDialog(filename=filename)
         dialog.show()
+        return dialog
     except NeXusError as error:
         report_error("Managing Workflows", error)
 
@@ -48,7 +50,7 @@ class WorkflowDialog(NXDialog):
         "work on that machine. Sync Database sets the states to match the "
         "files on this machine.")
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, filename=None):
         super().__init__(parent)
 
         self.set_layout(self.filebox('Choose Scan File'),
@@ -61,12 +63,19 @@ class WorkflowDialog(NXDialog):
         self.sample_directory = None
         self.entries = ['f1', 'f2', 'f3']
         self.server = None
+        if filename is not None:
+            self.filename.setText(str(filename))
+            self.load_file()
 
     def __repr__(self):
         return f"WorkflowDialog('{self.sample_directory}')"
 
     def choose_file(self):
         super().choose_file(filter="NeXus Files (*.nxs)")
+        self.load_file()
+
+    def load_file(self):
+        """Load the file in the file box, which may be a scan or a parent."""
         self.parent_file = self.get_filename()
         if self.parent_file is None:
             return
@@ -209,6 +218,10 @@ class WorkflowDialog(NXDialog):
             files = [self.parent.filename]
         wrapper_files = {self.sample_directory / f: self.get_scan(f)
                          for f in sorted(files, key=natural_sort)}
+        missing = [scan.name for wrapper, scan in wrapper_files.items()
+                   if not wrapper.is_file()]
+        wrapper_files = {wrapper: scan for wrapper, scan
+                         in wrapper_files.items() if wrapper.is_file()}
         self.grid = QtWidgets.QGridLayout()
         self.grid_widget = NXWidget()
         self.grid_widget.set_layout(self.grid, 'stretch')
@@ -279,6 +292,14 @@ class WorkflowDialog(NXDialog):
             self.update_progress(i)
 
         self.stop_progress()
+        if missing:
+            self.status_message.setText(
+                f"{len(missing)} selected scan(s) have no file: "
+                + ', '.join(missing))
+            self.status_message.setToolTip(self.status_message.text())
+        else:
+            self.status_message.setText('')
+            self.status_message.setToolTip('')
         self.backup_scans()
         return self.grid
 

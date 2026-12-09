@@ -17,6 +17,8 @@ from nxrefine.nxcatalog import CATALOG_FILE, NXCatalog
 from nxrefine.nxdatabase import DONE, IN_PROGRESS, NXDatabase
 from nxrefine.nxsettings import NXSettings
 
+from . import manage_workflows
+
 COLUMNS = (('Experiment', 'experiment'), ('Sample', 'sample'),
            ('Label', 'label'), ('Scan', 'scan'),
            ('Variable', 'scan_label'), ('Value', 'scan_value'),
@@ -44,6 +46,16 @@ def show_dialog():
         dialog.show()
     except NeXusError as error:
         report_error("Viewing the Catalog", error)
+
+
+def workflow_path(row):
+    """Return the relative path of the file that Manage Workflows opens.
+
+    A parent file opens itself. A scan opens its parent file if it has
+    one, since a registered scan is managed through its parent, and
+    otherwise opens the scan file.
+    """
+    return row.get('parent_path') or row['path']
 
 
 class CatalogModel(QtCore.QAbstractTableModel):
@@ -170,8 +182,17 @@ class CatalogDialog(NXDialog):
                                             ('Cancel', self.cancel_scan)),
                         self.filter_layout(),
                         self.table_widget(),
+                        self.action_buttons(
+                            ('Manage Workflows', self.manage_workflows),
+                            ('Open File', self.open_selected),
+                            ('Refresh', self.load_rows)),
                         self.close_layout(close=True, progress=True))
         self.pushbutton['Cancel'].setEnabled(False)
+        for table_view in (self.table_view, self.parent_view):
+            table_view.selectionModel().selectionChanged.connect(
+                self.update_buttons)
+        self.tabs.currentChanged.connect(self.update_buttons)
+        self.update_buttons()
         self.set_title('Experiment Catalog')
         self.setMinimumSize(1100, 600)
         self.load_roots()
@@ -262,6 +283,8 @@ class CatalogDialog(NXDialog):
         table_view.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         table_view.verticalHeader().setVisible(False)
         table_view.doubleClicked.connect(self.open_file)
+        table_view.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        table_view.customContextMenuRequested.connect(self.show_menu)
         return table_view
 
     def load_rows(self):
@@ -365,22 +388,89 @@ class CatalogDialog(NXDialog):
         table opens the scan file, or the parent file if the parent column
         is chosen.
         """
-        if self.tabs.currentWidget() is self.parent_view:
-            row = self.parent_model.rows[
-                self.parent_proxy.mapToSource(index).row()]
-            key = None
-        else:
-            row = self.model.rows[self.proxy.mapToSource(index).row()]
-            key = self.model.columns[index.column()][1]
-        path = row['parent_path'] if key == 'parent_file' else row['path']
-        if not path:
-            return
-        filepath = self.catalog.get_filepath(row['root'], path)
-        if not Path(filepath).is_file():
-            report_error("Opening File", NeXusError(
-                f"'{filepath}' does not exist"))
+        row = self.get_row(index)
+        key = (None if self.tabs.currentWidget() is self.parent_view
+               else self.model.columns[index.column()][1])
+        self.load_in_tree(
+            row, row['parent_path'] if key == 'parent_file' else row['path'])
+
+    def open_selected(self):
+        """Open the file of the selected row in the tree.
+
+        This is the parent file in the parents table and the scan file in
+        the scans table.
+        """
+        row = self.selected_row()
+        if row is not None:
+            self.load_in_tree(row, row['path'])
+
+    def load_in_tree(self, row, path):
+        """Load a file of a catalog row into the NeXpy tree."""
+        filepath = self.get_filepath(row, path)
+        if filepath is None:
             return
         tree = self.mainwindow.tree
         node = tree.node_from_file(str(filepath))
         if node is None:
             tree.load(str(filepath))
+
+    def get_row(self, index):
+        """Return the catalog row of an index in the current table."""
+        if self.tabs.currentWidget() is self.parent_view:
+            return self.parent_model.rows[
+                self.parent_proxy.mapToSource(index).row()]
+        return self.model.rows[self.proxy.mapToSource(index).row()]
+
+    def selected_row(self):
+        """Return the selected row of the current table, or None."""
+        selection = self.tabs.currentWidget().selectionModel()
+        indexes = selection.selectedRows()
+        return self.get_row(indexes[0]) if indexes else None
+
+    def update_buttons(self, *args):
+        """Enable the buttons that act on a row only if one is selected."""
+        selected = self.selected_row() is not None
+        for button in ('Manage Workflows', 'Open File'):
+            self.pushbutton[button].setEnabled(selected)
+
+    def get_filepath(self, row, path):
+        """Return the existing file of a catalog row, or None.
+
+        An error is reported if the file no longer exists.
+        """
+        if not path:
+            return None
+        filepath = Path(self.catalog.get_filepath(row['root'], path))
+        if not filepath.is_file():
+            report_error("Opening File", NeXusError(
+                f"'{filepath}' does not exist"))
+            return None
+        return filepath
+
+    def show_menu(self, position):
+        """Show the menu of actions for the row under the cursor."""
+        table_view = self.tabs.currentWidget()
+        index = table_view.indexAt(position)
+        menu = QtWidgets.QMenu(self)
+        if index.isValid():
+            table_view.selectRow(index.row())
+            menu.addAction('Manage Workflows', self.manage_workflows)
+            menu.addAction('Open File', self.open_selected)
+        menu.addAction('Refresh', self.load_rows)
+        menu.exec(table_view.viewport().mapToGlobal(position))
+
+    def manage_workflows(self):
+        """Open Manage Workflows on the parent file of the selected row.
+
+        A scan without a parent file is opened itself.
+        """
+        row = self.selected_row()
+        if row is None:
+            return
+        path = workflow_path(row)
+        filepath = self.get_filepath(row, path)
+        if filepath is None:
+            return
+        dialog = manage_workflows.show_dialog(filepath)
+        if dialog is not None:
+            dialog.finished.connect(self.load_rows)
