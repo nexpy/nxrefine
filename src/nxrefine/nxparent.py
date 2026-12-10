@@ -713,6 +713,48 @@ class NXParent:
             self.backup_scan(scan)
             self.restructure_scan(scan)
 
+    def remove_scans(self, scans):
+        """Remove scans from this parent.
+
+        The scans are dropped from the list of scans, and the pointer to
+        this parent is deleted from each scan file that names this parent,
+        leaving the scan without a parent. Scans that are not registered
+        are ignored, and scan files that no longer exist are skipped.
+        The consolidated data is not rebuilt.
+
+        Parameters
+        ----------
+        scans : list of str or Path
+            Names or paths of the scans to be removed.
+
+        Returns
+        -------
+        list of str
+            The stems of the scans that were removed.
+        """
+        stems = {self.scan_file(scan).stem for scan in scans}
+        with self.root:
+            self.refresh()
+            removed = [scan for scan in self.scans if scan in stems]
+            if not removed:
+                return []
+            kept = [(scan, selected) for scan, selected in self._sorted_scans
+                    if scan not in stems]
+            scan_info = self.root[self.scan_info.nxpath]
+            del scan_info['scans']
+            del scan_info['selected']
+            scan_info['scans'] = NXfield([scan for scan, _ in kept],
+                                         dtype=string_dtype, maxshape=(None,))
+            scan_info['selected'] = NXfield([bool(s) for _, s in kept],
+                                            dtype=bool, maxshape=(None,))
+        for scan in removed:
+            if self.is_parent(scan):
+                with nxopen(self.scan_file(scan), 'rw') as root:
+                    nxscans = root[f'{self.entry_path}/nxscans']
+                    del nxscans['parent']
+                    nxscans.set_date()
+        return removed
+
     def relink_data(self, scan_directory):
         """Rewrite raw-data links to point into a new scan subdirectory.
 

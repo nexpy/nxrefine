@@ -21,21 +21,26 @@ from nxrefine.plugins.refine.select_files import FilesDialog
 from nxrefine.plugins.refine.transform_data import TransformDialog
 
 
-def show_dialog():
+def show_dialog(filename=None):
+    """Show the dialog, optionally with a scan or parent file selected."""
     try:
-        dialog = InitializeDialog()
+        dialog = InitializeDialog(filename=filename)
         dialog.show()
+        return dialog
     except NeXusError as error:
         report_error("Initialize Scans", error)
 
 
 class InitializeDialog(NXDialog):
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, filename=None):
         super().__init__(parent)
         self.set_layout(self.filebox('Choose Scan File'),
                         self.close_layout(close=True))
         self.set_title('Initialize Scans')
+        if filename is not None:
+            self.filename.setText(str(filename))
+            self.choose_file()
 
     def choose_file(self):
         super().choose_file(filter="NeXus Files (*.nxs)")
