@@ -19,7 +19,7 @@ from nexusformat.nexus import NeXusError, nxload
 from nxrefine.nxdatabase import NXDatabase
 from nxrefine.nxparent import NXParent
 from nxrefine.nxreduce import NXMultiReduce, NXReduce
-from nxrefine.nxserver import NXServer, task_matches
+from nxrefine.nxserver import NXServer, task_matches, workflow_processes
 from nxrefine.plugins.refine._dialog_helpers import select_parent
 from nxrefine.plugins.refine.new_subentry import SubentryDialog
 from nxrefine.plugins.refine.select_files import FilesDialog
@@ -725,32 +725,21 @@ class WorkflowDialog(NXDialog):
             self.output_box.setPlainText('No Entries')
 
     def procview(self):
-        patterns = ['nxcombine', 'nxfind', 'nxlink', 'nxload',
-                    'nxmax', 'nxpdf', 'nxprepare', 'nxreduce', 'nxrefine',
-                    'nxsum', 'nxtransform']
+        if self.server.server_type != 'multinode':
+            self.output_box.setPlainText('\n'.join(workflow_processes()))
+            return
         qstat = self.server.directory / 'nxqstat.sh'
-        if self.server.server_type == 'multinode':
-            if not qstat.exists():
-                self.output_box.setPlainText(
-                    f"Create {qstat} to list jobs on this server")
-                return
-            command = f'bash {qstat}'
-        else:
-            command = f"ps auxww | grep -e {' -e '.join(patterns)}"
-        process = subprocess.run(command, shell=True, stdout=subprocess.PIPE,
+        if not qstat.exists():
+            self.output_box.setPlainText(
+                f"Create {qstat} to list jobs on this server")
+            return
+        process = subprocess.run(f'bash {qstat}', shell=True,
+                                 stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE)
         if process.returncode != 0:
             self.output_box.setPlainText(process.stderr.decode())
-        elif self.server.server_type == 'multinode':
-            self.output_box.setPlainText(process.stdout.decode())
         else:
-            skip = ('grep', 'spawn_main', 'resource_tracker',
-                    'process_worker_pool')
-            lines = [line for line in sorted(
-                process.stdout.decode().split('\n')) if line
-                     and not any(s in line for s in skip)]
-            lines = [line[line.index('nx'):] for line in lines]
-            self.output_box.setPlainText('\n'.join(set(lines)))
+            self.output_box.setPlainText(process.stdout.decode())
 
     def current_log_names(self):
         """List the task logs for the scan chosen in the logs dialog."""
