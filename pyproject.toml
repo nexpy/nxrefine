@@ -59,6 +59,7 @@ Documentation = "https://nexpy.github.io/nxrefine"
 Changelog = "https://github.com/nexpy/nxrefine/releases"
 
 [project.scripts]
+nxcatalog = "nxrefine.scripts.nxcatalog:main"
 nxchoose = "nxrefine.scripts.nxchoose:main"
 nxclean = "nxrefine.scripts.nxclean:main"
 nxcombine = "nxrefine.scripts.nxcombine:main"
