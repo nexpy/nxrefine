@@ -16,7 +16,11 @@ from nexusformat.nexus import NeXusError
 
 from nxrefine.nxcatalog import CATALOG_FILE, NXCatalog, file_summary
 from nxrefine.nxdatabase import DONE, IN_PROGRESS, NOT_STARTED, NXDatabase
+from nxrefine.nxparent import NXParent
 from nxrefine.nxsettings import NXSettings
+from nxrefine.plugins.experiment.new_scan import create_parent_from_scan
+from nxrefine.plugins.refine import initialize_scans
+from nxrefine.plugins.refine.select_files import FilesDialog
 
 from . import manage_workflows
 
@@ -59,6 +63,50 @@ def workflow_path(row):
     otherwise opens the scan file.
     """
     return row.get('parent_path') or row['path']
+
+
+def can_create_parent(row):
+    """Return True if a row of the scans table has no parent file."""
+    return row is not None and 'parent_path' in row and not row['parent_path']
+
+
+class ParentNameDialog(NXDialog):
+    """Choose the prefix of a new parent file.
+
+    The parent file is named ``<prefix>_scans.nxs``. The prefix is the
+    sample name by default, as in the New Scan dialog.
+    """
+
+    def __init__(self, sample, parent=None):
+        super().__init__(parent)
+        self.chosen = None
+        self.prefix_box = NXLineEdit(sample, parent=self)
+        self.prefix_box.textChanged.connect(self.update_name)
+        self.name_label = NXLabel()
+        self.set_layout(
+            self.make_layout(NXLabel('Prefix'), self.prefix_box),
+            self.make_layout(NXLabel('Parent File'), self.name_label),
+            self.close_layout(save=True))
+        self.set_title('Create Parent')
+        self.update_name()
+
+    @property
+    def prefix(self):
+        return self.prefix_box.text().strip()
+
+    @property
+    def file_name(self):
+        return f'{self.chosen}_scans.nxs'
+
+    def update_name(self):
+        self.name_label.setText(f'{self.prefix}_scans.nxs'
+                                if self.prefix else '')
+
+    def accept(self):
+        """Store the prefix, since the widgets are deleted on closing."""
+        if self.prefix:
+            self.chosen = self.prefix
+            super().accept()
 
 
 class CatalogModel(QtCore.QAbstractTableModel):
@@ -273,6 +321,8 @@ class CatalogDialog(NXDialog):
                         self.table_widget(),
                         self.action_buttons(
                             ('Manage Workflows', self.manage_workflows),
+                            ('Create Parent', self.create_parent),
+                            ('Initialize Scans', self.initialize_scans),
                             ('Open File', self.open_selected),
                             ('Refresh', self.load_rows)),
                         self.close_layout(close=True, progress=True))
@@ -547,10 +597,14 @@ class CatalogDialog(NXDialog):
         return self.get_row(indexes[0]) if indexes else None
 
     def update_buttons(self, *args):
-        """Enable the buttons that act on a row only if one is selected."""
-        selected = self.selected_row() is not None
-        for button in ('Manage Workflows', 'Open File'):
-            self.pushbutton[button].setEnabled(selected)
+        """Enable the buttons that act on a row only if one is selected.
+
+        Create Parent is only enabled for a scan that has no parent.
+        """
+        row = self.selected_row()
+        for button in ('Manage Workflows', 'Initialize Scans', 'Open File'):
+            self.pushbutton[button].setEnabled(row is not None)
+        self.pushbutton['Create Parent'].setEnabled(can_create_parent(row))
         self.update_status()
 
     def get_filepath(self, row, path):
@@ -575,9 +629,87 @@ class CatalogDialog(NXDialog):
         if index.isValid():
             table_view.selectRow(index.row())
             menu.addAction('Manage Workflows', self.manage_workflows)
+            create = menu.addAction('Create Parent', self.create_parent)
+            create.setEnabled(can_create_parent(self.selected_row()))
+            menu.addAction('Initialize Scans', self.initialize_scans)
             menu.addAction('Open File', self.open_selected)
         menu.addAction('Refresh', self.load_rows)
         menu.exec(table_view.viewport().mapToGlobal(position))
+
+    def create_parent(self):
+        """Create a parent file from the selected scan, which has none.
+
+        The parent is initialized from the scan file, which is registered
+        in it, as in New Scan when there is no configuration file. The
+        Select Files dialog is then opened to add other scans of the
+        sample to the parent, which is intended for files created before
+        parent files were introduced.
+        """
+        row = self.selected_row()
+        if not can_create_parent(row):
+            return
+        filepath = self.get_filepath(row, row['path'])
+        if filepath is None:
+            return
+        name_dialog = ParentNameDialog(filepath.parent.parent.name, self)
+        if not name_dialog.exec():
+            return
+        parent_file = filepath.parent / name_dialog.file_name
+        if parent_file.is_file():
+            if not self.confirm_action(
+                    f"'{parent_file.name}' already exists. Overwrite it?"):
+                return
+            parent_file.unlink()
+        try:
+            parent_file = create_parent_from_scan(
+                filepath, prefix=name_dialog.chosen)
+            self.files_dialog = FilesDialog(parent_file)
+        except Exception as error:
+            report_error("Creating Parent", error)
+            return
+        self.update_parent_files(parent_file, [filepath])
+        self.files_dialog.finished.connect(
+            lambda: self.update_parent_files(parent_file))
+        self.files_dialog.show()
+
+    def update_parent_files(self, parent_file, scan_files=None):
+        """Update the catalog rows of a parent file and its scans.
+
+        Only these files are read, which is much quicker than updating
+        the whole catalog. The scans are those registered in the parent
+        file unless given.
+        """
+        try:
+            if scan_files is None:
+                scan_files = NXParent(parent_file).scan_files
+            for filepath in (parent_file, *scan_files):
+                self.catalog.update_file(filepath)
+        except Exception as error:
+            report_error("Updating the Catalog", error)
+        self.load_rows()
+
+    def initialize_scans(self):
+        """Open Initialize Scans on the file of the selected row.
+
+        A scan that has a parent file is redirected to the parent by the
+        dialog. The catalog rows of the parent and its scans are updated
+        when the dialog is closed.
+        """
+        row = self.selected_row()
+        if row is None:
+            return
+        filepath = self.get_filepath(row, row['path'])
+        if filepath is None:
+            return
+        self.initialize_dialog = initialize_scans.show_dialog(filepath)
+        if self.initialize_dialog is not None:
+            self.initialize_dialog.finished.connect(self.update_initialized)
+
+    def update_initialized(self):
+        """Update the catalog rows of the file set up by Initialize Scans."""
+        parent = getattr(self.initialize_dialog, 'parent', None)
+        if isinstance(parent, NXParent):
+            self.update_parent_files(parent.filename)
 
     def manage_workflows(self):
         """Open Manage Workflows on the parent file of the selected row.

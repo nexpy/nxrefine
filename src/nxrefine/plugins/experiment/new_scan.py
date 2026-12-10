@@ -62,6 +62,87 @@ def format_q(value):
     return f"{float(value):.1f}"
 
 
+PARENT_SETTINGS = ('parent', 'threshold', 'first_frame', 'last_frame',
+                   'polar_max', 'hkl_tolerance', 'monitor', 'norm', 'qmin',
+                   'qmax', 'radius', 'scan_path', 'scan_units')
+
+
+TEXT_SETTINGS = ('parent', 'monitor', 'scan_path', 'scan_units')
+
+
+def parse_number(value):
+    """Return a string as an int or float if it is a number.
+
+    The default settings are read as strings, but the dialogs that edit
+    the settings write numbers, which cannot replace stored strings.
+    """
+    if isinstance(value, str):
+        for convert in (int, float):
+            try:
+                return convert(value)
+            except ValueError:
+                pass
+    return value
+
+
+def create_parent_from_scan(scan_path, prefix=None):
+    """Create the parent file of a scan that has none.
+
+    The parent is initialized from the scan file in the same way that the
+    New Scan dialog initializes it from a NeXus file: the instrument,
+    data, sample and transform are copied from the scan, and the reduction
+    settings are taken from the scan if it has any, and otherwise from the
+    defaults of the experiment. The scan is then registered in the parent.
+
+    Parameters
+    ----------
+    scan_path : str or Path
+        Scan file within a ``<experiment>/<sample>/<label>`` directory.
+    prefix : str, optional
+        Prefix of the parent file, which is named ``<prefix>_scans.nxs``.
+        This is the sample name if not given.
+
+    Returns
+    -------
+    Path
+        The parent file, which is in the same directory as the scan.
+    """
+    scan_path = Path(scan_path).resolve()
+    sample = scan_path.parent.parent.name
+    prefix = prefix or sample
+    parent_file = scan_path.parent / f'{prefix}_scans.nxs'
+    task_directory = scan_path.parents[2] / 'tasks'
+    settings = dict(NXSettings(task_directory).settings['nxreduce'])
+    with nxopen(scan_path) as root:
+        if 'nxscans/settings' in root['entry']:
+            stored = root['entry/nxscans/settings']
+        elif 'nxreduce' in root['entry']:
+            stored = root['entry/nxreduce']
+        else:
+            stored = {}
+        settings.update({field: stored[field].nxvalue for field in stored})
+    qmin, qmax = default_q(scan_path)
+    settings['qmin'] = format_q(settings.get('qmin') or qmin)
+    settings['qmax'] = format_q(settings.get('qmax') or qmax)
+    settings['parent'] = prefix
+
+    parent = NXParent(parent_file, prefix=prefix)
+    with parent.root:
+        parent.initialize()
+        parent.copy_file(scan_path)
+        for name in PARENT_SETTINGS:
+            value = settings.get(name)
+            if value == '' or value is None:
+                continue
+            if name not in TEXT_SETTINGS:
+                value = parse_number(value)
+            parent.settings[name] = value
+    if parent.root.nxfile is None:
+        parent.root.save(parent_file, 'w')
+    parent.add_scan(scan_path.name, selected=True)
+    return parent_file
+
+
 def show_dialog():
     try:
         dialog = NewScanDialog()
