@@ -20,9 +20,10 @@ class NXSettings(ConfigParser):
         super().__init__(allow_no_value=True)
         self.defaults = {
             'server': {'type': 'multicore', 'cores': 4, 'concurrent': True,
-                       'cctw': 'cctw'},
+                       'cctw': 'cctw', 'log_limit': 50, 'log_days': 0},
             'parsl': {'config': None, 'account': None, 'walltime': '3:00:00',
-                      'small_nodes': 2, 'large_nodes': 10, 'max_blocks': 10,
+                      'small_nodes': 2, 'large_nodes': 10,
+                      'max_large_nodes': None, 'max_blocks': 10,
                       'batch_threshold': 4, 'cpus_per_node': 64,
                       'filesystems': None, 'pe': None, 'mem_free': None,
                       'worker_init': None, 'monitoring': True,
@@ -44,6 +45,7 @@ class NXSettings(ConfigParser):
                          'sample_transmission': True,
                          'polarization': 0.99,
                          'radius': 0.2,
+                         'baseline_weight': 0.2,
                          'mask_t1': 2, 'mask_h1': 11,
                          'mask_t2': 0.8, 'mask_h2': 51,
                          'scan_path': '/entry/sample/temperature',
@@ -54,7 +56,8 @@ class NXSettings(ConfigParser):
             directory = Path(directory).resolve()
         self.file = self.get_filepath(directory)
         if self.file is None:
-            raise NeXusError(f'{directory} is not a valid directory')
+            raise NeXusError(
+                f"'{self.searched_directory}' is not a valid directory")
         elif not self.file.exists():
             self.create = True
         self.directory = self.file.parent
@@ -80,6 +83,7 @@ class NXSettings(ConfigParser):
                     raise NeXusError("Default server settings not defined")
             if directory.name != 'nxserver':
                 directory = directory / 'nxserver'
+        self.searched_directory = directory
         if directory.exists():
             if directory.name == 'nxserver':
                 self.server = True

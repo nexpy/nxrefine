@@ -59,6 +59,7 @@ Documentation = "https://nexpy.github.io/nxrefine"
 Changelog = "https://github.com/nexpy/nxrefine/releases"
 
 [project.scripts]
+nxcatalog = "nxrefine.scripts.nxcatalog:main"
 nxchoose = "nxrefine.scripts.nxchoose:main"
 nxclean = "nxrefine.scripts.nxclean:main"
 nxcombine = "nxrefine.scripts.nxcombine:main"
@@ -71,6 +72,7 @@ nxmax = "nxrefine.scripts.nxmax:main"
 nxparent = "nxrefine.scripts.nxparent:main"
 nxpdf = "nxrefine.scripts.nxpdf:main"
 nxprepare = "nxrefine.scripts.nxprepare:main"
+nxready = "nxrefine.scripts.nxready:main"
 nxreduce = "nxrefine.scripts.nxreduce:main"
 nxrefine = "nxrefine.scripts.nxrefine:main"
 nxrestore = "nxrefine.scripts.nxrestore:main"
@@ -78,6 +80,7 @@ nxsample = "nxrefine.scripts.nxsample:main"
 nxserver = "nxrefine.scripts.nxserver:main"
 nxsettings = "nxrefine.scripts.nxsettings:main"
 nxsum = "nxrefine.scripts.nxsum:main"
+nxsync = "nxrefine.scripts.nxsync:main"
 nxtransform = "nxrefine.scripts.nxtransform:main"
 
 [project.entry-points."nexpy.plugins"]

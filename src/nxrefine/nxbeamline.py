@@ -9,6 +9,7 @@
 import logging
 import re
 import sys
+import time
 from datetime import datetime
 
 if sys.version_info < (3, 10):
@@ -30,8 +31,30 @@ logger = logging.getLogger(__name__)
 prefix_pattern = re.compile(r'^([^.]+)(?:(?<!\d)|(?=_))')
 file_index_pattern = re.compile(r'^(.*?)([0-9]*)[.](.*)$')
 directory_index_pattern = re.compile(r'^(.*?)([0-9]*)$')
+scan_temperature_pattern = re.compile(r'(m?\d+(?:p\d+)?)[A-Za-z]*$')
 
 _beamlines_imported = False
+
+
+def scan_temperature(scan_dir):
+    """Return the numeric part of a scan directory name.
+
+    The value has no decimal point, e.g., the scan directory '2p5K' gives
+    '2p5'. A negative value is marked by a leading 'm'. If the name does
+    not end in a number followed by units, the whole name is returned.
+
+    Parameters
+    ----------
+    scan_dir : str
+        Name of the scan directory.
+
+    Returns
+    -------
+    str
+        Numeric part of the scan directory name.
+    """
+    match = scan_temperature_pattern.search(scan_dir)
+    return match.group(1) if match else scan_dir
 
 
 def import_beamlines():
@@ -172,6 +195,49 @@ class NXBeamLine:
             return self.reduce.raw_data_exists()
         else:
             return False
+
+    def log_files(self):
+        """Return the list of external log files read by ``get_logs``."""
+        return []
+
+    def logs_ready(self, frames=None, quiet_seconds=30):
+        """Check whether the external log files can be read by nxlink.
+
+        This does not modify any file. Every file in ``log_files`` must
+        exist, be non-empty and not have been modified for
+        ``quiet_seconds``, and ``get_logs`` must read them without error.
+
+        Parameters
+        ----------
+        frames : int, optional
+            Number of frames in the raw data, by default None. Subclasses
+            can use this to check that the logs cover every frame.
+        quiet_seconds : float, optional
+            Minimum time since the last modification of each file, by
+            default 30.
+
+        Returns
+        -------
+        tuple of (bool, list of str)
+            Whether the logs are ready and the reasons if they are not.
+        """
+        reasons = []
+        now = time.time()
+        for log_file in self.log_files():
+            if not log_file.exists():
+                reasons.append(f"{log_file.name} does not exist")
+            elif log_file.stat().st_size == 0:
+                reasons.append(f"{log_file.name} is empty")
+            elif now - log_file.stat().st_mtime < quiet_seconds:
+                reasons.append(f"{log_file.name} modified "
+                               f"{now - log_file.stat().st_mtime:.0f} s ago")
+        if reasons:
+            return False, reasons
+        try:
+            self.get_logs()
+        except Exception as error:
+            return False, [f"cannot read logs: {error}"]
+        return True, []
 
     def get_logs(self):
         """Return an NXcollection of raw beamline log values, or None."""
@@ -347,7 +413,7 @@ class Sector6Beamline(NXBeamLine):
     import_data_enabled = False
 
     def __init__(self, reduce=None, *args, **kwargs):
-        super().__init__(reduce)
+        super().__init__(reduce, *args, **kwargs)
 
     def create_macro(self, scan_files, command='Pil2Mscan'):
         parameters = ['#command path filename temperature detx dety '
@@ -378,23 +444,38 @@ class Sector6Beamline(NXBeamLine):
                     frame_rate = 1.0 / entry['instrument/detector/frame_time']
                 else:
                     frame_rate = 10.0
-                scan_file = entry.nxname
+                entry_name = entry.nxname
                 if command == 'Pil2Mscan':
                     parameters.append(
                         f'{command} '
                         f'{scan_file.parent.joinpath(scan_dir)} '
-                        f'{scan_file} {temperature:.6g} {dx:.6g} {dy:.6g} '
+                        f'{entry_name} {temperature:.6g} {dx:.6g} {dy:.6g} '
                         f'{phi_start:.6g} {phi_step:.6g} {phi_end:.6g} '
                         f'{chi:.6g} {omega:.6g} {frame_rate:.6g}')
             if command == 'Pil2Mstring':
                 parameters.append(f'Pil2Mstring("{scan_dir}")')
             elif command != 'Pil2Mscan':
-                parameters.append(f'{command} {temperature}')
+                parameters.append(f'{command}  {scan_temperature(scan_dir)}')
         return parameters
 
+    def log_files(self):
+        name = self.entry.nxname
+        return [self.directory / f"{name}_head.txt",
+                self.directory / f"{name}_meta.txt"]
+
+    def logs_ready(self, frames=None, quiet_seconds=30):
+        ready, reasons = super().logs_ready(frames, quiet_seconds)
+        if ready and frames:
+            meta_file = self.log_files()[1]
+            with open(meta_file) as f:
+                rows = sum(1 for line in f if line.strip()) - 1
+            if rows < frames:
+                return False, [f"{meta_file.name} has {rows} rows "
+                               f"for {frames} frames"]
+        return ready, reasons
+
     def get_logs(self):
-        head_file = self.directory / f"{self.entry.nxname}_head.txt"
-        meta_file = self.directory / f"{self.entry.nxname}_meta.txt"
+        head_file, meta_file = self.log_files()
         if not (head_file.exists() and meta_file.exists()):
             if not head_file.exists():
                 self.reduce.log(

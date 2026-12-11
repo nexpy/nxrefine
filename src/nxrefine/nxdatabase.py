@@ -209,7 +209,92 @@ class NXDatabase:
             .filter(File.filename == self.get_filename(filename)) \
             .one_or_none()
 
-    def _task_in_group(self, group, task_name):
+    def unfinished_tasks(self, filename):
+        """Return the tasks of a file that are queued, running or failed.
+
+        These are the statuses that 'sync_file' recalculates from the
+        contents of the NeXus file, so they may change when it is synced.
+
+        Parameters
+        ----------
+        filename : str or Path
+            Path of wrapper file.
+
+        Returns
+        -------
+        dict
+            Status of each task that is queued, in progress or failed.
+        """
+        f = self.query(filename)
+        if f is None:
+            return {}
+        unfinished = (QUEUED, IN_PROGRESS, FAILED)
+        return {task: getattr(f, task) for task in self.task_names
+                if getattr(f, task) in unfinished}
+
+    @classmethod
+    def get_root_status(cls, root, scan_files=()):
+        """Return the status of each task recorded in a wrapper file.
+
+        The status is derived entirely from the NXprocess groups in the
+        file, so it does not depend on a database.
+
+        Parameters
+        ----------
+        root : NXroot
+            Open wrapper file.
+        scan_files : iterable, optional
+            Paths or names of the contents of the directory containing the
+            raw scan data.
+
+        Returns
+        -------
+        tuple
+            Dictionary of the status of each task (NOT_STARTED,
+            IN_PROGRESS or DONE) and the list of entries in the file.
+        """
+        entries = [e for e in root.entries if e[-1].isdigit()]
+        tasks = {t: 0 for t in cls.task_names}
+        in_group = cls._task_in_group
+        scan_files = {Path(f).name for f in scan_files}
+        for e in entries:
+            nxentry = root[e]
+            if e in root and 'data' in nxentry and 'instrument' in nxentry:
+                if in_group(nxentry, 'nxload'):
+                    tasks['nxload'] += 1
+                elif e+'.h5' in scan_files or e+'.nxs' in scan_files:
+                    tasks['nxload'] += 1
+                if in_group(nxentry, 'nxlink'):
+                    tasks['nxlink'] += 1
+                if in_group(nxentry, 'nxmax'):
+                    tasks['nxmax'] += 1
+                if in_group(nxentry, 'nxfind'):
+                    tasks['nxfind'] += 1
+                if in_group(nxentry, 'nxrefine'):
+                    tasks['nxrefine'] += 1
+                if in_group(nxentry, 'nxprepare_mask'):
+                    tasks['nxprepare'] += 1
+                if in_group(nxentry, 'nxtransform'):
+                    tasks['nxtransform'] += 1
+                if (in_group(nxentry, 'nxmasked_transform')
+                        or in_group(nxentry, 'nxmask')):
+                    tasks['nxmasked_transform'] += 1
+        for task in ('nxcombine', 'nxmasked_combine', 'nxpdf',
+                     'nxmasked_pdf'):
+            if in_group(root['entry'], task):
+                tasks[task] = len(entries)
+        status = {}
+        for task, value in tasks.items():
+            if value == 0:
+                status[task] = NOT_STARTED
+            elif value == len(entries):
+                status[task] = DONE
+            else:
+                status[task] = IN_PROGRESS
+        return status, entries
+
+    @staticmethod
+    def _task_in_group(group, task_name):
         """True if a task NXprocess exists in a group or its nxworkflow child."""
         if 'nxworkflow' in group:
             return task_name in group['nxworkflow']
@@ -273,45 +358,9 @@ class NXDatabase:
             else:
                 scan_files = []
             root = nxload(filepath)
-            entries = [e for e in root.entries if e[-1].isdigit()]
-            tasks = {t: 0 for t in self.task_names}
-            for e in entries:
-                nxentry = root[e]
-                if e in root and 'data' in nxentry and 'instrument' in nxentry:
-                    if self._task_in_group(nxentry, 'nxload'):
-                        tasks['nxload'] += 1
-                    elif e+'.h5' in scan_files or e+'.nxs' in scan_files:
-                        tasks['nxload'] += 1
-                    if self._task_in_group(nxentry, 'nxlink'):
-                        tasks['nxlink'] += 1
-                    if self._task_in_group(nxentry, 'nxmax'):
-                        tasks['nxmax'] += 1
-                    if self._task_in_group(nxentry, 'nxfind'):
-                        tasks['nxfind'] += 1
-                    if self._task_in_group(nxentry, 'nxrefine'):
-                        tasks['nxrefine'] += 1
-                    if self._task_in_group(nxentry, 'nxprepare_mask'):
-                        tasks['nxprepare'] += 1
-                    if self._task_in_group(nxentry, 'nxtransform'):
-                        tasks['nxtransform'] += 1
-                    if (self._task_in_group(nxentry, 'nxmasked_transform')
-                            or self._task_in_group(nxentry, 'nxmask')):
-                        tasks['nxmasked_transform'] += 1
-            if self._task_in_group(root['entry'], 'nxcombine'):
-                tasks['nxcombine'] = len(entries)
-            if self._task_in_group(root['entry'], 'nxmasked_combine'):
-                tasks['nxmasked_combine'] = len(entries)
-            if self._task_in_group(root['entry'], 'nxpdf'):
-                tasks['nxpdf'] = len(entries)
-            if self._task_in_group(root['entry'], 'nxmasked_pdf'):
-                tasks['nxmasked_pdf'] = len(entries)
-            for task, value in tasks.items():
-                if value == 0:
-                    setattr(f, task, NOT_STARTED)
-                elif value == len(entries):
-                    setattr(f, task, DONE)
-                else:
-                    setattr(f, task, IN_PROGRESS)
+            status, entries = self.get_root_status(root, scan_files)
+            for task, value in status.items():
+                setattr(f, task, value)
             f.set_entries(entries)
             self.session.commit()
             self.sync_subentries(filename, root=root, f=f)

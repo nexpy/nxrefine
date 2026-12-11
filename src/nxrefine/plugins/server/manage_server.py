@@ -16,7 +16,7 @@ from nexpy.gui.utils import (confirm_action, format_mtime, get_mtime,
 from nexpy.gui.widgets import NXDialog, NXPlainTextEdit, NXScrollArea, NXWidget
 from nexusformat.nexus import NeXusError, nxgetconfig
 
-from nxrefine.nxserver import NXServer
+from nxrefine.nxserver import NXServer, workflow_processes
 
 
 def show_dialog():
@@ -37,8 +37,11 @@ class ServerDialog(NXDialog):
         self.server_type = self.server.server_type
         if self.server_type:
             self.server_status = self.label(self.server.status())
-            server_actions = self.action_buttons(('server',
-                                                  self.toggle_server))
+            server_actions = self.action_buttons(
+                                 ('server', self.toggle_server),
+                                 ('Resume Server', self.resume_server),
+                                 ('Abort Jobs', self.abort_jobs),
+                                 ('Kill Server', self.kill_server))
             server_layout = self.make_layout(self.server_status,
                                              server_actions)
             text_actions = self.action_buttons(
@@ -85,6 +88,7 @@ class ServerDialog(NXDialog):
         self.setMinimumWidth(800)
         self.experiment_directory = None
         self.current_text = ''
+        self._updating_logs = False
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.update_text)
         self.timer.start(5000)
@@ -92,23 +96,59 @@ class ServerDialog(NXDialog):
 
     def toggle_server(self):
         if self.pushbutton['server'].text() == 'Start Server':
-            subprocess.run('nxserver start', shell=True)
+            process = subprocess.run('nxserver start', shell=True,
+                                     stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE)
+            if process.returncode:
+                report_error('Managing Servers',
+                             NeXusError(process.stderr.decode().strip()))
         else:
             if confirm_action('Stop server?'):
                 subprocess.run('nxserver stop', shell=True)
+        self.update_server()
+
+    def update_server(self):
+        """Refresh the server status and the buttons that depend on it."""
         self.server_status.setText(self.server.status())
         if self.server.is_running():
             self.pushbutton['server'].setText('Stop Server')
         else:
             self.pushbutton['server'].setText('Start Server')
+        # A server on another login node is not running here, but its
+        # process is recorded, and it reads commands from the shared queue
+        active = self.server.get_process()[0] is not None
+        for button in ['Resume Server', 'Abort Jobs', 'Kill Server']:
+            self.pushbutton[button].setEnabled(active)
+
+    def resume_server(self):
+        """Cancel a stop that is still waiting for submitted tasks."""
+        subprocess.run('nxserver resume', shell=True)
+        self.update_server()
+
+    def abort_jobs(self):
+        if confirm_action(
+                'Cancel queued and running scheduler jobs and stop the '
+                'server?', 'Unfinished tasks are returned to the queue and '
+                'will run again when the server is restarted.'):
+            subprocess.run('nxserver stop --abort', shell=True)
+        self.update_server()
+
+    def kill_server(self):
+        if confirm_action(
+                'Kill the server process?', 'Any jobs already submitted to '
+                'the scheduler are not cancelled and will be orphaned. '
+                'Use Abort Jobs to cancel them.'):
+            process = subprocess.run('nxserver kill', shell=True,
+                                     stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE)
+            if process.returncode:
+                report_error('Managing Servers',
+                             NeXusError(process.stderr.decode().strip()))
+        self.update_server()
 
     def update_text(self):
         if self.server_type:
-            self.server_status.setText(self.server.status())
-            if self.server.is_running():
-                self.pushbutton['server'].setText('Stop Server')
-            else:
-                self.pushbutton['server'].setText('Start Server')
+            self.update_server()
         if self.pushbutton['Server Log'].isChecked():
             self.show_log()
         elif self.server_type and self.pushbutton['Server Queue'].isChecked():
@@ -133,7 +173,15 @@ class ServerDialog(NXDialog):
 
     def update_logs(self):
         """Refresh the list of task logs, preserving the selection."""
-        names = ['nxserver'] + self.server.task_names()
+        if self._updating_logs:
+            return
+        self._updating_logs = True
+        try:
+            names = ['nxserver'] + self.server.task_names()
+        except Exception:
+            return
+        finally:
+            self._updating_logs = False
         if names != self.log_combo.items():
             selected = self.log_combo.selected
             self.log_combo.clear()
@@ -148,13 +196,19 @@ class ServerDialog(NXDialog):
         self.update_logs()
         if self.log_combo.selected == 'nxserver':
             log_file = self.server.server_log
-            if log_file.exists():
-                with open(log_file) as f:
-                    text = f.read()
-            else:
-                text = f"'{log_file}' does not exist"
+            try:
+                if log_file.exists():
+                    with open(log_file) as f:
+                        text = f.read()
+                else:
+                    text = f"'{log_file}' does not exist"
+            except OSError:
+                return
         else:
-            text = self.server.task_output(self.log_combo.selected)
+            try:
+                text = self.server.task_output(self.log_combo.selected)
+            except OSError:
+                return
         if text != self.current_text:
             self.text_box.setPlainText(text)
             self.text_box.verticalScrollBar().setValue(
@@ -173,30 +227,21 @@ class ServerDialog(NXDialog):
     def show_processes(self):
         self.reset_buttons()
         self.pushbutton['Server Processes'].setChecked(True)
-        patterns = ['nxcombine', 'nxfind', 'nxlink', 'nxmax',
-                    'nxpdf', 'nxprepare', 'nxreduce', 'nxrefine', 'nxsum',
-                    'nxtransform']
-        qstat = self.server.directory / 'nxqstat.sh'
         if self.server_type == 'multinode':
-            if not qstat.exists():
-                self.text_box.setPlainText(
-                    f"Create {qstat} to list jobs on this server")
-                return
-            command = f'bash {qstat}'
+            qstat = self.server.directory / 'nxqstat.sh'
+            if qstat.exists():
+                command = f'bash {qstat}'
+            else:
+                command = 'qstat -u $USER | grep -e Job -e parsl'
+            process = subprocess.run(command, shell=True,
+                                     stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE)
+            if process.returncode != 0:
+                text = process.stderr.decode()
+            else:
+                text = process.stdout.decode()
         else:
-            command = f"ps auxww | grep -e {' -e '.join(patterns)}"
-        process = subprocess.run(command, shell=True, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE)
-        if process.returncode != 0:
-            text = process.stderr.decode()
-        elif self.server_type == 'multinode':
-            text = process.stdout.decode()
-        else:
-            lines = [line for line in sorted(
-                process.stdout.decode().split('\n')) if line]
-            lines = [line[line.index('nx'):]
-                     for line in lines if 'grep' not in line]
-            text = '\n'.join(set(lines))
+            text = '\n'.join(workflow_processes())
         if text != self.current_text:
             self.text_box.setPlainText(text)
         self.current_text = text

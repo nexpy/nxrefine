@@ -25,6 +25,7 @@ section.
 """
 
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -47,6 +48,69 @@ from .nxsettings import NXSettings
 POLL_INTERVAL = 5
 LOCK_TIMEOUT = 10
 LOCK_EXPIRY = 60
+STATUS_INTERVAL = 600
+CONTROL_COMMANDS = ('stop', 'resume', 'abort')
+WORKFLOW_COMMANDS = ('nxcombine', 'nxfind', 'nxlink', 'nxload', 'nxmax',
+                     'nxparent', 'nxpdf', 'nxprepare', 'nxready', 'nxreduce',
+                     'nxrefine', 'nxsum', 'nxtransform')
+
+
+def workflow_command(cmdline):
+    """Return a workflow command line as a string, or None.
+
+    A process is a workflow command only if the program it runs, or the
+    script passed to a Python interpreter, is named exactly as one of
+    WORKFLOW_COMMANDS. Matching on the executable rather than on the whole
+    command line excludes shells, conda and nexpy processes whose paths or
+    arguments merely contain a command name. The returned string starts at
+    the command name, with any interpreter or directory prefix removed.
+    """
+    if not cmdline:
+        return None
+    program = Path(cmdline[0]).name
+    if program.startswith('python') and len(cmdline) > 1:
+        name = Path(cmdline[1]).name
+        arguments = cmdline[2:]
+    else:
+        name = program
+        arguments = cmdline[1:]
+    if name in WORKFLOW_COMMANDS:
+        return ' '.join([name] + list(arguments))
+    return None
+
+
+def workflow_processes():
+    """Return the sorted command lines of the running workflow commands."""
+    commands = set()
+    for process in psutil.process_iter(['cmdline']):
+        command = workflow_command(process.info['cmdline'])
+        if command:
+            commands.add(command)
+    return sorted(commands)
+
+
+def task_matches(name, sample, label, scan):
+    """Return True if a task log name belongs to a scan.
+
+    Task logs are named '<sample>_<label>_<scan>_<command>_<entries>' with
+    a timestamp. Older logs are named '<command>_<label>_<scan>_<entries>'
+    and do not contain the sample.
+
+    Parameters
+    ----------
+    name : str
+        Name of the task log, without its extension.
+    sample : str
+        Name of the sample.
+    label : str
+        Name of the sample label.
+    scan : str
+        Name of the scan directory.
+    """
+    if name.startswith(f"{sample}_{label}_{scan}_"):
+        return True
+    return bool(re.match(rf"nx[a-z]+_{re.escape(label)}_{re.escape(scan)}_",
+                         name))
 
 
 def get_servers():
@@ -285,6 +349,14 @@ class NXServer(NXDaemon):
         with open(home_settings_file, 'w') as f:
             home_settings.write(f)
 
+    def log_setting(self, option, default):
+        """Return a non-negative number from the server settings."""
+        try:
+            value = float(self.settings.get('server', option))
+        except Exception:
+            return default
+        return value if value >= 0 else default
+
     def initialize(self, directory, server_type):
         if directory is None:
             self.settings = NXSettings(directory=self.get_directory())
@@ -316,6 +388,8 @@ class NXServer(NXDaemon):
                 cpu_count = psutil.cpu_count()
             self.cpus = ['cpu'+str(cpu) for cpu in range(1, cpu_count+1)]
         self.concurrent = self.settings.get('server', 'concurrent')
+        self.log_limit = self.log_setting('log_limit', 50)
+        self.log_days = self.log_setting('log_days', 0)
         self.server_log = self.directory / 'nxserver.log'
         self.pid_file = self.directory / 'nxserver.pid'
         self.queue_directory = self.directory / 'task_list'
@@ -343,6 +417,7 @@ class NXServer(NXDaemon):
         options['server_type'] = self.server_type
         options['cores'] = len(self.cpus) or 1
         options['directory'] = str(self.directory)
+        options['log'] = self.log
         return options
 
     def set_cores(self, cpu_count):
@@ -361,6 +436,41 @@ class NXServer(NXDaemon):
                 f.write(datetime.now().strftime("%Y-%m-%d %H:%M:%S") + ' ' +
                         str(message) + '\n')
 
+    def build_config(self):
+        """Return the Parsl configuration and the module defining it.
+
+        Building the configuration reads every `[parsl]` setting but
+        starts nothing, so it is both what finds an unusable setting and
+        safe to call before the server is daemonized.
+
+        Returns
+        -------
+        tuple of (module, parsl.config.Config)
+        """
+        module = import_config(self.settings.get('parsl', 'config')
+                               if self.settings.has_option('parsl', 'config')
+                               else None, self.directory)
+        return module, module.get_config(self.parsl_options,
+                                         self.parsl_directory)
+
+    def check_config(self):
+        """Check that this server can be run as a daemon.
+
+        Daemonizing replaces stdout and stderr with `/dev/null`, so a
+        configuration error found after that point can only reach the
+        server log, and `run` deletes the pid file on its way out. The
+        result is a `start` that reports nothing and leaves nothing
+        behind. Building the configuration first means the error is
+        raised while there is still a terminal to raise it to.
+        """
+        if self.server_type == 'direct':
+            raise NeXusError("A 'direct' server runs commands as they are "
+                             "submitted and has no daemon to start")
+        try:
+            self.build_config()
+        except Exception as error:
+            raise NeXusError(f"Could not configure Parsl: {error}")
+
     def load_parsl(self):
         """Load Parsl and define one bash app per executor.
 
@@ -371,27 +481,58 @@ class NXServer(NXDaemon):
         if self._apps is not None:
             return
         import parsl
-        from parsl.app.app import bash_app
 
-        module = import_config(self.settings.get('parsl', 'config')
-                               if self.settings.has_option('parsl', 'config')
-                               else None, self.directory)
-        self._module = module
-        self._config = module.get_config(self.parsl_options,
-                                         self.parsl_directory)
+        self._module, self._config = self.build_config()
         parsl.load(self._config)
         self._apps = {}
         for label in [executor.label for executor in self._config.executors]:
-            @bash_app(executors=[label])
-            def run_command(command, stdout=None, stderr=None):
-                return command
-            self._apps[label] = run_command
+            self._apps[label] = self.define_app(label)
+        self.log(f"Loaded Parsl with executors: {', '.join(self._apps)}")
+
+    @staticmethod
+    def define_app(label):
+        """Return a bash app that runs a command on the named executor."""
+        from parsl.app.app import bash_app
+
+        @bash_app(executors=[label])
+        def run_command(command, stdout=None, stderr=None):
+            return command
+        return run_command
+
+    def add_executor(self, label):
+        """Add an executor that the configuration did not declare.
+
+        The configuration module makes the executor with its optional
+        `large_executor` function, which is how a large batch is run in
+        blocks sized to fit it. Nothing is added if the module has no
+        such function or does not recognize the label.
+
+        Parameters
+        ----------
+        label : str
+            Label returned by the module's `select_executor`.
+        """
+        factory = getattr(self._module, 'large_executor', None)
+        if factory is None:
+            return
+        try:
+            executor = factory(self.parsl_options, label)
+            if executor is None:
+                return
+            import parsl
+            parsl.dfk().add_executors([executor])
+            self._apps[label] = self.define_app(label)
+            self.log(f"Added executor '{label}'")
+        except Exception as error:
+            self.log(f"Could not add executor '{label}': {error}")
 
     def dispatch(self, task):
         """Submit a task to the executor chosen for its batch."""
         self.load_parsl()
         label = self._module.select_executor(self.parsl_options,
                                              task.batch_size)
+        if label not in self._apps:
+            self.add_executor(label)
         if label not in self._apps:
             self.log(f"No executor '{label}'; using '{list(self._apps)[0]}'")
             label = list(self._apps)[0]
@@ -469,7 +610,7 @@ class NXServer(NXDaemon):
         except sqlite3.Error:
             return {}
 
-    def task_records(self, limit=50):
+    def task_records(self, limit=None, days=None, match=None):
         """Return a summary of recently dispatched tasks, newest first.
 
         The tasks are listed from their log files, which are written
@@ -479,25 +620,54 @@ class NXServer(NXDaemon):
         Parameters
         ----------
         limit : int, optional
-            Maximum number of tasks to list, by default 50.
+            Maximum number of tasks to list. By default, the 'log_limit'
+            server setting is used. A value of 0 means no limit.
+        days : float, optional
+            Only list tasks whose logs were written within this number of
+            days. By default, the 'log_days' server setting is used. A
+            value of 0 means no age limit.
+        match : callable, optional
+            Function that takes the name of a task and returns True if it
+            is to be listed, by default None.
         """
+        if limit is None:
+            limit = self.log_limit
+        if days is None:
+            days = self.log_days
         if not self.log_directory.exists():
             return []
-        logs = sorted((f for f in self.log_directory.iterdir()
-                       if f.suffix == '.out'),
+        try:
+            entries = list(self.log_directory.iterdir())
+        except Exception:
+            return []
+        logs = sorted([f for f in entries if f.suffix == '.out'],
                       key=lambda f: f.stat().st_mtime, reverse=True)
-        status = self.task_status()
+        if days:
+            cutoff = time.time() - days * 86400
+            logs = [f for f in logs if f.stat().st_mtime >= cutoff]
+        if match:
+            logs = [f for f in logs if match(f.stem)]
+        if limit:
+            logs = logs[:int(limit)]
+        status = self.task_status() if logs else {}
         records = []
-        for log in logs[:limit]:
+        for log in logs:
             record = {'name': log.stem, 'stdout': log,
                       'stderr': log.with_suffix('.err')}
             record.update(status.get(str(log), {}))
             records.append(record)
         return records
 
-    def task_names(self):
-        """List the names of recently dispatched tasks, newest first."""
-        return [record['name'] for record in self.task_records()]
+    def task_names(self, match=None):
+        """List the names of recently dispatched tasks, newest first.
+
+        Parameters
+        ----------
+        match : callable, optional
+            Function that takes the name of a task and returns True if it
+            is to be listed, by default None.
+        """
+        return [record['name'] for record in self.task_records(match=match)]
 
     def task_output(self, name):
         """Return the output of a dispatched task.
@@ -507,7 +677,7 @@ class NXServer(NXDaemon):
         name : str
             Name of the task, as listed by `task_names`.
         """
-        record = next((record for record in self.task_records()
+        record = next((record for record in self.task_records(limit=0, days=0)
                        if record['name'] == name), None)
         if record is None:
             return f"No output for '{name}'"
@@ -526,7 +696,9 @@ class NXServer(NXDaemon):
 
         Any commands left in the queue when the server last stopped are
         resubmitted first, preserving their batch grouping. The loop
-        then dispatches new commands until a 'stop' command is read.
+        then dispatches new commands until a 'stop' or 'abort' command
+        is read. The server then waits for submitted tasks to finish,
+        during which a 'resume' command returns it to normal operation.
         """
         self.log(f'Starting server (pid={os.getpid()})')
         try:
@@ -536,24 +708,125 @@ class NXServer(NXDaemon):
             super(NXServer, self).stop()
             return
         stopped = False
-        while not stopped:
+        abort = False
+        while True:
             time.sleep(POLL_INTERVAL)
             while True:
                 task = self.read_task()
                 if task is None:
                     break
-                elif task.command == 'stop':
+                elif task.command in ('stop', 'abort'):
                     stopped = True
+                    abort = task.command == 'abort'
                     break
-                try:
-                    self.dispatch(task)
-                except Exception as error:
-                    self.log(f"Could not submit '{task.command}': {error}")
+                elif task.command == 'resume':
+                    self.log("Ignoring 'resume': the server is not stopping")
+                    continue
+                self.submit(task)
             self.reap()
-        self.log("Waiting for submitted tasks to finish")
-        self.shutdown()
+            if stopped:
+                if self.drain(abort):
+                    break
+                stopped = abort = False
         self.log("Stopping server")
         super(NXServer, self).stop()
+
+    def submit(self, task):
+        """Dispatch a task, logging rather than raising any failure."""
+        try:
+            self.dispatch(task)
+        except Exception as error:
+            self.log(f"Could not submit '{task.command}': {error}")
+
+    def drain(self, abort=False):
+        """Wait for submitted tasks to finish, then unload Parsl.
+
+        The queue is still read while waiting, because a task that
+        has been submitted to a scheduler can wait indefinitely for
+        its allocation, and the server would otherwise be unable to
+        receive any instruction in the meantime. A 'resume' command
+        ends the wait and leaves Parsl, and any allocation still queued
+        with the scheduler, as it was. An 'abort' command cancels
+        the allocations and returns the unfinished tasks to the queue.
+        Anything else is dispatched as usual.
+
+        Parameters
+        ----------
+        abort : bool, optional
+            Cancel the allocations instead of waiting, by default False.
+
+        Returns
+        -------
+        bool
+            True if Parsl was unloaded, False if the server resumed.
+        """
+        self.log("Waiting for submitted tasks to finish")
+        last_status = time.time()
+        while self.tasks and not abort:
+            time.sleep(POLL_INTERVAL)
+            while True:
+                task = self.read_task()
+                if task is None:
+                    break
+                elif task.command == 'resume':
+                    self.log("Resuming server")
+                    return False
+                elif task.command == 'abort':
+                    abort = True
+                    break
+                elif task.command == 'stop':
+                    continue
+                self.submit(task)
+            self.reap()
+            if time.time() - last_status >= STATUS_INTERVAL:
+                self.log(f"Still waiting for {len(self.tasks)} tasks")
+                last_status = time.time()
+        if abort:
+            self.cancel_blocks()
+        self.shutdown(wait=not abort)
+        return True
+
+    def cancel_blocks(self):
+        """Cancel every allocation and return unfinished tasks to the queue.
+
+        Tasks that were already running are lost with their allocation,
+        so they are queued to run again. This is safe because each step
+        of a workflow skips whatever has already been processed.
+        """
+        self.log("Aborting: cancelling allocations")
+        try:
+            import parsl
+            for executor in parsl.dfk().executors.values():
+                blocks = getattr(executor, 'blocks_to_job_id', None)
+                if blocks:
+                    executor.scale_in_facade(len(blocks))
+        except Exception as error:
+            self.log(f"Could not cancel allocations: {error}")
+        unfinished = list(self.tasks.values())
+        self.tasks.clear()
+        for task in unfinished:
+            self.add_task(task.command, batch_id=task.batch_id,
+                          batch_size=task.batch_size)
+        self.log(f"Returned {len(unfinished)} tasks to the queue")
+
+    def start(self):
+        """Check the Parsl configuration, then start the daemon."""
+        self.check_config()
+        super(NXServer, self).start()
+
+    def run_foreground(self):
+        """Run the server in this terminal instead of as a daemon.
+
+        The pid file is still written, so a server run this way is
+        visible to `status` and can be stopped in the usual way.
+        """
+        self.check_config()
+        with open(self.pid_file, 'w') as f:
+            f.write(f'{os.getpid()}\n{self.pid_node}\n')
+        try:
+            self.run()
+        finally:
+            self.pid_file.unlink(missing_ok=True)
 
     def add_task(self, tasks, batch_id=None, batch_size=1):
         """Add one or more commands to the server queue.
@@ -572,10 +845,11 @@ class NXServer(NXDaemon):
             tasks = tasks.split('\n')
         queued = self.queued_tasks()
         for command in [task for task in tasks if task]:
-            if command != 'stop' and command in queued:
+            if command not in CONTROL_COMMANDS and command in queued:
                 continue
             task = NXTask(command, batch_id=batch_id, batch_size=batch_size)
-            if self.server_type == 'direct' and command != 'stop':
+            if (self.server_type == 'direct'
+                    and command not in CONTROL_COMMANDS):
                 self.dispatch(task)
             else:
                 self.task_queue.put(task)
@@ -661,20 +935,58 @@ class NXServer(NXDaemon):
             return super(NXServer, self).is_running()
 
     def stop(self):
-        """Stop the server when active tasks are completed."""
-        if self.is_running():
-            if self.server_type == 'direct':
-                self.shutdown()
-            else:
-                self.add_task('stop')
+        """Stop the server when active tasks are completed.
 
-    def shutdown(self):
-        """Wait for tasks running in this process and unload Parsl."""
+        The stop command is queued whenever a server process is
+        recorded, whichever node it was started on. A cluster normally
+        has several login nodes, and `is_running` is false on all but
+        the one holding the server, so testing it here would make `stop`
+        do nothing unless it happened to be called from that node. The
+        file queue is shared, so the daemon reads the command wherever
+        it is running.
+        """
+        if self.server_type == 'direct':
+            if self.is_running():
+                self.shutdown()
+        elif self.get_process()[0]:
+            self.add_task('stop')
+
+    def abort(self):
+        """Stop the server, cancelling its allocations without waiting.
+
+        Allocations that have been submitted to the scheduler are
+        cancelled, and unfinished tasks are returned to the queue. This
+        is also the way out of a stop that is waiting for an allocation
+        the scheduler has not yet started.
+        """
+        if self.server_type == 'direct':
+            if self.is_running():
+                self.cancel_blocks()
+                self.shutdown(wait=False)
+        elif self.get_process()[0]:
+            self.add_task('abort')
+
+    def resume(self):
+        """Cancel a pending stop, leaving queued allocations in place."""
+        if self.server_type != 'direct' and self.get_process()[0]:
+            self.add_task('resume')
+
+    def shutdown(self, wait=True):
+        """Unload Parsl, first waiting for tasks running in this process.
+
+        Parameters
+        ----------
+        wait : bool, optional
+            Wait for tasks to finish, by default True. It is False after
+            their allocations have been cancelled, when waiting would
+            never end.
+        """
         if self._apps is None:
             return
         try:
             import parsl
-            parsl.dfk().wait_for_current_tasks()
+            if wait:
+                parsl.dfk().wait_for_current_tasks()
             self.reap()
             parsl.dfk().cleanup()
         except Exception as error:

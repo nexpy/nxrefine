@@ -7,10 +7,26 @@
 # The full license is in the file LICENSE.pdf, distributed with this software.
 # -----------------------------------------------------------------------------
 
+"""Command line interface to the NXRefine workflow server.
+
+OpenBLAS is held to one thread before NumPy is imported. The server does
+no numerical work itself, but every process Parsl spawns re-imports this
+module, and on a login node with many cores each of them would otherwise
+start a thread per core and exhaust the limit on tasks before the server
+had started. Setting it here rather than in the environment means the
+server no longer depends on the shell it is launched from.
+"""
+
 import argparse
+import os
+import sys
 from pathlib import Path
 
-from nxrefine.nxserver import NXServer
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
+
+from nexusformat.nexus import NeXusError  # noqa: E402
+
+from nxrefine.nxserver import NXServer  # noqa: E402
 
 
 def main():
@@ -22,9 +38,16 @@ def main():
     parser.add_argument('-t', '--type',
                         help='Server type: multicore|multinode|direct')
     parser.add_argument('-c', '--cores', help='Number of cores')
+    parser.add_argument('-f', '--foreground', action='store_true',
+                        help='Run the server in this terminal, not as a '
+                             'daemon')
+    parser.add_argument('-a', '--abort', action='store_true',
+                        help='With stop, cancel queued allocations and '
+                             'requeue unfinished tasks instead of waiting')
     parser.add_argument(
         'command', action='store', nargs='?',
-        help='valid commands are: status|start|stop|clear|kill')
+        help='valid commands are: '
+             'status|start|stop|resume|clear|kill')
 
     args = parser.parse_args()
 
@@ -43,14 +66,30 @@ def main():
     if args.command == 'status' or args.command is None:
         print(server.status())
     elif args.command == 'start':
-        server.start()
+        try:
+            if args.foreground:
+                server.run_foreground()
+            else:
+                server.start()
+        except NeXusError as error:
+            print(f'nxserver: {error}', file=sys.stderr)
+            sys.exit(1)
     elif args.command == 'stop':
-        server.stop()
+        if args.abort:
+            server.abort()
+        else:
+            server.stop()
+    elif args.command == 'resume':
+        server.resume()
     elif args.command == 'restart':
         server.restart()
     elif args.command == 'clear':
         server.clear()
     elif args.command == 'kill':
+        if server.server_type == 'multinode':
+            print('nxserver: allocations already submitted to the '
+                  'scheduler are not cancelled and will be orphaned; '
+                  "use 'stop --abort' to cancel them", file=sys.stderr)
         server.kill()
 
 

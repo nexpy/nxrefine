@@ -19,23 +19,38 @@ from nexusformat.nexus import NeXusError, nxload
 from nxrefine.nxdatabase import NXDatabase
 from nxrefine.nxparent import NXParent
 from nxrefine.nxreduce import NXMultiReduce, NXReduce
-from nxrefine.nxserver import NXServer
+from nxrefine.nxserver import NXServer, task_matches, workflow_processes
 from nxrefine.plugins.refine._dialog_helpers import select_parent
 from nxrefine.plugins.refine.new_subentry import SubentryDialog
 from nxrefine.plugins.refine.select_files import FilesDialog
 
 
-def show_dialog():
+NO_LOGS = 'No Logs'
+
+
+def show_dialog(filename=None):
+    """Show the dialog, optionally with a scan or parent file selected."""
     try:
-        dialog = WorkflowDialog()
+        dialog = WorkflowDialog(filename=filename)
         dialog.show()
+        return dialog
     except NeXusError as error:
         report_error("Managing Workflows", error)
 
 
 class WorkflowDialog(NXDialog):
 
-    def __init__(self, parent=None):
+    status_legend = (
+        "Checked: complete\n"
+        "Green: started, or complete for some entries\n"
+        "Blue: queued\n"
+        "Red: failed\n\n"
+        "These are the states recorded in the database. If the database was "
+        "copied from another machine, a blue, green or red box may refer to "
+        "work on that machine. Sync Database sets the states to match the "
+        "files on this machine.")
+
+    def __init__(self, parent=None, filename=None):
         super().__init__(parent)
 
         self.set_layout(self.filebox('Choose Scan File'),
@@ -48,12 +63,19 @@ class WorkflowDialog(NXDialog):
         self.sample_directory = None
         self.entries = ['f1', 'f2', 'f3']
         self.server = None
+        if filename is not None:
+            self.filename.setText(str(filename))
+            self.load_file()
 
     def __repr__(self):
         return f"WorkflowDialog('{self.sample_directory}')"
 
     def choose_file(self):
         super().choose_file(filter="NeXus Files (*.nxs)")
+        self.load_file()
+
+    def load_file(self):
+        """Load the file in the file box, which may be a scan or a parent."""
         self.parent_file = self.get_filename()
         if self.parent_file is None:
             return
@@ -143,6 +165,7 @@ class WorkflowDialog(NXDialog):
         for col, column in enumerate(all_columns):
             header[column] = NXLabel(
                 column, bold=True, width=75, align='center')
+            header[column].setToolTip(self.status_legend)
             if column in ('transform', 'combine', 'pdf'):
                 self.header_grid.addWidget(header[column], 0, col, 1, 2,
                                            QtCore.Qt.AlignHCenter)
@@ -195,6 +218,10 @@ class WorkflowDialog(NXDialog):
             files = [self.parent.filename]
         wrapper_files = {self.sample_directory / f: self.get_scan(f)
                          for f in sorted(files, key=natural_sort)}
+        missing = [scan.name for wrapper, scan in wrapper_files.items()
+                   if not wrapper.is_file()]
+        wrapper_files = {wrapper: scan for wrapper, scan
+                         in wrapper_files.items() if wrapper.is_file()}
         self.grid = QtWidgets.QGridLayout()
         self.grid_widget = NXWidget()
         self.grid_widget.set_layout(self.grid, 'stretch')
@@ -265,6 +292,14 @@ class WorkflowDialog(NXDialog):
             self.update_progress(i)
 
         self.stop_progress()
+        if missing:
+            self.status_message.setText(
+                f"{len(missing)} selected scan(s) have no file: "
+                + ', '.join(missing))
+            self.status_message.setToolTip(self.status_message.text())
+        else:
+            self.status_message.setText('')
+            self.status_message.setToolTip('')
         self.backup_scans()
         return self.grid
 
@@ -289,9 +324,22 @@ class WorkflowDialog(NXDialog):
             checkbox.setProperty('_saved_state', "color: red")
 
     def sync_db(self):
-        for scan in self.scans:
-            if self.sync_selected(scan):
-                self.db.update_file(self.get_scan_file(scan))
+        selected = [scan for scan in self.scans if self.sync_selected(scan)]
+        unfinished = {scan: self.db.unfinished_tasks(self.get_scan_file(scan))
+                      for scan in selected}
+        unfinished = {scan: tasks for scan, tasks in unfinished.items()
+                      if tasks}
+        if unfinished:
+            count = sum(len(tasks) for tasks in unfinished.values())
+            if not self.confirm_action(
+                    "Reset queued, running and failed tasks?",
+                    f"{count} task(s) on {len(unfinished)} scan(s) are "
+                    "queued, running, failed or partly complete in the "
+                    "database. If the database was transferred from "
+                    "another machine, sync all the scans."):
+                return
+        for scan in selected:
+            self.db.update_file(self.get_scan_file(scan))
         self.update()
 
     def new_checkbox(self, slot=None):
@@ -504,7 +552,11 @@ class WorkflowDialog(NXDialog):
                         reduce.mask = True
                     if self.selected(scan, 'overwrite'):
                         reduce.overwrite = True
-                    tasks = reduce.queue_db_rows()
+                    try:
+                        tasks = reduce.queue_db_rows()
+                    except NeXusError as error:
+                        report_error('Adding Tasks', error)
+                        tasks = []
                 if tasks:
                     commands.append(reduce.build_command('nxreduce', tasks,
                                                          entries=entries))
@@ -531,8 +583,10 @@ class WorkflowDialog(NXDialog):
         self.output_box = NXPlainTextEdit(wrap=False)
         process_button = NXPushButton('View Processes', self.procview)
         task_log_button = NXPushButton('View Task Log', self.taskview)
-        self.log_combo = dialog.select_box(self.server.task_names(),
+        log_names = self.current_log_names()
+        self.log_combo = dialog.select_box(log_names or [NO_LOGS],
                                            slot=self.taskview)
+        self.log_combo.setEnabled(bool(log_names))
         close_layout = self.make_layout(process_button, task_log_button,
                                         self.log_combo, 'stretch',
                                         dialog.close_buttons(close=True),
@@ -564,6 +618,7 @@ class WorkflowDialog(NXDialog):
             self.entry_combo.select(current_entry)
         else:
             self.entry_combo.select(self.scans[scan]['entries'][0])
+        self.update_logs()
         self.refreshview()
 
     def dataview(self):
@@ -670,44 +725,48 @@ class WorkflowDialog(NXDialog):
             self.output_box.setPlainText('No Entries')
 
     def procview(self):
-        patterns = ['nxcombine', 'nxfind', 'nxlink', 'nxload',
-                    'nxmax', 'nxpdf', 'nxprepare', 'nxreduce', 'nxrefine',
-                    'nxsum', 'nxtransform']
+        if self.server.server_type != 'multinode':
+            self.output_box.setPlainText('\n'.join(workflow_processes()))
+            return
         qstat = self.server.directory / 'nxqstat.sh'
-        if self.server.server_type == 'multinode':
-            if not qstat.exists():
-                self.output_box.setPlainText(
-                    f"Create {qstat} to list jobs on this server")
-                return
-            command = f'bash {qstat}'
-        else:
-            command = f"ps auxww | grep -e {' -e '.join(patterns)}"
-        process = subprocess.run(command, shell=True, stdout=subprocess.PIPE,
+        if not qstat.exists():
+            self.output_box.setPlainText(
+                f"Create {qstat} to list jobs on this server")
+            return
+        process = subprocess.run(f'bash {qstat}', shell=True,
+                                 stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE)
         if process.returncode != 0:
             self.output_box.setPlainText(process.stderr.decode())
-        elif self.server.server_type == 'multinode':
-            self.output_box.setPlainText(process.stdout.decode())
         else:
-            lines = [line for line in sorted(
-                process.stdout.decode().split('\n')) if line]
-            lines = [line[line.index('nx'):]
-                     for line in lines if 'grep' not in line]
-            self.output_box.setPlainText('\n'.join(set(lines)))
+            self.output_box.setPlainText(process.stdout.decode())
+
+    def current_log_names(self):
+        """List the task logs for the scan chosen in the logs dialog."""
+        scan = self.scan_combo.currentText()
+        return self.server.task_names(
+            match=lambda name: task_matches(name, self.sample, self.label,
+                                            scan))
 
     def update_logs(self):
         """Refresh the list of task logs, preserving the selection."""
-        names = self.server.task_names()
-        if names != self.log_combo.items():
+        names = self.current_log_names()
+        items = names or [NO_LOGS]
+        if items != self.log_combo.items():
             selected = self.log_combo.selected
-            self.log_combo.clear()
-            self.log_combo.add(*names)
-            if selected in names:
-                self.log_combo.select(selected)
+            self.log_combo.blockSignals(True)
+            try:
+                self.log_combo.clear()
+                self.log_combo.add(*items)
+                if selected in items:
+                    self.log_combo.select(selected)
+            finally:
+                self.log_combo.blockSignals(False)
+        self.log_combo.setEnabled(bool(names))
 
     def taskview(self):
         self.update_logs()
-        if self.log_combo.selected:
+        if self.log_combo.selected and self.log_combo.selected != NO_LOGS:
             self.output_box.setPlainText(
                 self.server.task_output(self.log_combo.selected))
             self.output_box.verticalScrollBar().setValue(
