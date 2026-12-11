@@ -8,7 +8,8 @@
 
 from nexpy.gui.dialogs import GridParameters, NXDialog
 from nexpy.gui.plotview import NXPlotView
-from nexpy.gui.utils import is_file_locked, report_error
+from nexpy.gui.utils import (display_message, is_file_locked,
+                              report_error)
 from nexpy.gui.widgets import NXPushButton
 from nexusformat.nexus import NeXusError, NXdata
 from nxrefine.nxreduce import NXReduce
@@ -118,6 +119,10 @@ class PrepareDialog(NXDialog):
             report_error("Preparing Mask", error)
 
     def prepare_mask(self):
+        if not self.reduce.raw_data_exists():
+            display_message("Raw data file not found",
+                            str(self.reduce.raw_file))
+            return
         if is_file_locked(self.reduce.raw_file):
             return
         self.start_thread()
