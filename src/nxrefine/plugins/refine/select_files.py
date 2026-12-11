@@ -206,9 +206,11 @@ class FilesDialog(NXDialog):
         self.match_box.textChanged.connect(self.match_files)
         self.buttons = {
             'deselect': NXPushButton(
-                'Deselect', lambda: self.move_files(SELECTED, UNSELECTED)),
+                'Deselect Scan',
+                lambda: self.move_files(SELECTED, UNSELECTED)),
             'select': NXPushButton(
-                'Select', lambda: self.move_files(UNSELECTED, SELECTED)),
+                'Select Scan',
+                lambda: self.move_files(UNSELECTED, SELECTED)),
             'remove': NXPushButton('Remove Scan', self.remove_scans),
             'add': NXPushButton(
                 'Add Scan', lambda: self.move_files(OTHERS, SELECTED))}
