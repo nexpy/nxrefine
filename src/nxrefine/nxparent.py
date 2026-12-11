@@ -801,6 +801,12 @@ class NXParent:
         return added
 
     def valid_scans(self, scan_group):
+        """Return the selected scan files with data in a group.
+
+        A scan file is not valid if its group cannot be read or if its
+        signal is a link to an external file that does not exist, which
+        raises an AttributeError when the link is resolved.
+        """
         valid_files = []
         for file_path in self.selected_scans:
             try:
@@ -808,7 +814,7 @@ class NXParent:
                     data = root[self.entry_path][scan_group]
                     if data.nxsignal and data.nxsignal.exists():
                         valid_files.append(file_path)
-            except (NeXusError, OSError):
+            except (NeXusError, OSError, AttributeError):
                 continue
         return valid_files
 
