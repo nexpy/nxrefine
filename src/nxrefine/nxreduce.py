@@ -2602,7 +2602,15 @@ class NXReduce(QtCore.QObject):
             self.log("3D Mask already prepared")
 
     def prepare_mask(self):
-        """Prepare 3D mask"""
+        """Prepare 3D mask
+
+        Raises
+        ------
+        NeXusError
+            If the externally linked raw data file does not exist.
+        """
+        if not self.raw_data_exists():
+            raise NeXusError(f"Raw data file '{self.raw_file}' not found")
         tic = self.start_progress(self.first, self.last)
         t1 = self.mask_parameters['mask_t1']
         h1 = self.mask_parameters['mask_h1']
