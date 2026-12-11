@@ -30,6 +30,7 @@ server, and how to adapt it to different job schedulers, is described in
     └── locks
         ├── ...
         └── ...
+    ├── nxcatalog.db
     └── parsl
         ├── task_logs
         │   └── ...
@@ -65,6 +66,14 @@ server, and how to adapt it to different job schedulers, is described in
   `nexusformat <https://nexpy.github.io/nexpy/>`_ file-locking system.
   Locked files can be viewed, and removed if they are stale, using the
   "Show File Locks" dialog in the *NeXpy* "File" menu.
+
+**nxcatalog.db**
+
+  An optional SQLite file containing the searchable catalog of
+  experiments, parent files and scans, which is created by the "View
+  Catalog" dialog or the ``nxcatalog`` command (see :ref:`nxcatalog`).
+  It is only a summary of the contents of the NeXus files, which are
+  never modified by it, so it can be deleted and rebuilt at any time.
 
 **parsl**
 
@@ -403,10 +412,141 @@ stopped in the usual way from another terminal.
       -a, --abort           With stop, cancel queued allocations and requeue
                             unfinished tasks instead of waiting
 
+.. _nxcatalog:
+
+nxcatalog Command
+=================
+Once many experiments have accumulated, finding a particular sample or
+checking which scans have been processed means opening files one at a
+time. The catalog is a SQLite database, ``nxcatalog.db`` in the
+``nxserver`` directory, that summarizes every experiment, parent file,
+and scan below one or more *root directories*, including the sample
+metadata of each scan and the status of each workflow task. The
+``nxcatalog`` command creates and updates it, and it is searched with
+the "View Catalog" dialog (see :ref:`view-catalog`).
+
+Each root directory contains experiment directories, one level below it.
+Data spread over several disks are catalogued by adding the top-level
+directory of each disk as a root. The workflow status is always read
+from the scan files, and the catalog never writes into an experiment
+tree.
+
+For example, to create the catalog from two disks::
+
+    $ nxcatalog --add-root /disk1 --add-root /disk2
+
+Subsequent updates only reread files that have changed, so they are
+much quicker than the first scan::
+
+    $ nxcatalog --update
+
+For each scan, the catalog also records which of the external files
+written by the ``nxload``, ``nxprepare``, transform, combine, and PDF
+tasks are present in the scan directory. This listing is refreshed on
+every update. The catalog entry of a scan is also refreshed
+automatically whenever one of its workflow tasks ends, provided that the
+catalog has already been created.
+
+The command accepts the following options:
+
+``-a, --add-root DIRECTORY``
+    Add a root directory, creating the catalog if necessary. It can be
+    repeated.
+``-r, --remove-root DIRECTORY``
+    Remove a root directory and everything catalogued below it. It can
+    be repeated.
+``-u, --update``
+    Update the catalog even if the roots are unchanged. This is the
+    default.
+``-l, --list``
+    List the root directories and the number of experiments, parents,
+    and scans, without updating the catalog.
+``-n, --no-update``
+    Change the root directories without updating the catalog.
+``--rebuild``
+    Rebuild the catalog from scratch instead of updating it.
+``-D, --database FILE``
+    Use another catalog file instead of ``nxcatalog.db`` in the server
+    directory.
+``-q, --quiet``
+    Do not print progress or a summary.
+
+The exit code is 0 on success and 1 if a root directory could not be
+added or reached, or if the update failed. Folders that cannot be read
+are skipped and reported in the summary.
+
 Server Menu
 ===========
 The *NXRefine* plugin to *NeXpy* installs a top-level menu labelled
 "Server", which is used to launch and monitor data reduction operations performed as part of the workflow.
+
+.. _view-catalog:
+
+View Catalog
+------------
+This dialog searches the catalog described in :ref:`nxcatalog`, so that
+scans can be found by sample rather than by directory. When it is
+launched, the root directories are listed at the top, with "Add Root"
+and "Remove Root" buttons. The first time that roots are added, or
+whenever files have been added elsewhere, click on "Update" to read only
+the files that have changed, or "Rebuild" to start again from scratch.
+Folders that cannot be read are skipped.
+
+The table has two tabs. "Scans" contains one row for each scan file,
+showing its experiment, sample, label, scan number, scan variable and
+value (by default the temperature), chemical formula, space group, and
+parent file, followed by a column for each workflow task. "Parents"
+contains one row for each parent file, showing the number of scans that
+are registered in it, selected for analysis, and linked, and its space
+group and unit cell parameters. Columns can be sorted by clicking on the
+header.
+
+Rows are filtered using the search box and menus above the table. The
+search matches the sample, label, formula, space group, and other
+descriptive columns, ignoring case and spaces, so ``Fm-3m`` matches
+``F m -3 m``. Words are combined with AND, which can be omitted, and
+alternatives are separated by OR, which must be in capitals. A word
+starting with a minus sign must be absent, and a phrase in double quotes
+is treated as a single word, *e.g.*::
+
+    cno AND bg_1 -highres OR "F d -3 m"
+
+The menus can also restrict the table to one experiment, and to the
+scans in which a chosen task is done or not done.
+
+A task cell is marked with a check when it is done and a half circle
+when it is in progress. Where a task writes external files, the colour
+of its cell shows whether they are present on disk: green if all of them
+are, orange if only some are, and red if the task was started but none
+are found. Hover over a cell to list the files that are present or
+missing. Hovering over any other cell displays the error, if the file
+could not be read. The status bar at the bottom shows the path of the
+selected row.
+
+The buttons below the table, which are also available from the context
+menu opened by right-clicking on a row, act on the selected row:
+
+**Manage Workflows**
+  Opens the :ref:`manage-workflows` dialog on the parent file of the
+  selected row. A scan without a parent file opens the scan file itself.
+**Create Parent**
+  Creates a parent file from a selected scan that does not have one,
+  which is intended for files created before parent files were
+  introduced. The prefix of the file name, ``<prefix>_scans.nxs``,
+  defaults to the sample name. The "Select Files" dialog is then opened
+  to add the other scans of the sample to the new parent file.
+**Initialize Scans**
+  Opens the "Initialize Scans" dialog on the file of the selected row.
+  A scan that has a parent file is redirected to its parent.
+**Open File**
+  Loads the file of the selected row in the *NeXpy* tree. Double-clicking
+  on a row does the same.
+**Refresh**
+  Reloads the tables from the catalog without rereading any files.
+
+.. figure:: /images/view-catalog.png
+   :align: center
+   :width: 95% 
 
 .. _manage-workflows:
 

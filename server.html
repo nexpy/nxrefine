@@ -5,7 +5,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Server Management &#8212; NXRefine 1.0.0b2 documentation</title>
+    <title>Server Management &#8212; NXRefine 1.0.0 documentation</title>
     <link rel="stylesheet" type="text/css" href="_static/pygments.css" />
     <link rel="stylesheet" type="text/css" href="_static/sphinxdoc.css" />
     <script data-url_root="./" id="documentation_options" src="_static/documentation_options.js"></script>
@@ -30,7 +30,7 @@
         <li class="right" >
           <a href="reduction.html" title="Data Reduction"
              accesskey="P">previous</a> |</li>
-        <li class="nav-item nav-item-0"><a href="index.html">NXRefine 1.0.0b2 documentation</a> &#187;</li>
+        <li class="nav-item nav-item-0"><a href="index.html">NXRefine 1.0.0 documentation</a> &#187;</li>
         <li class="nav-item nav-item-this"><a href="">Server Management</a></li> 
       </ul>
     </div>  
@@ -69,6 +69,7 @@ server, and how to adapt it to different job schedulers, is described in
 └── locks
     ├── ...
     └── ...
+├── nxcatalog.db
 └── parsl
     ├── task_logs
     │   └── ...
@@ -105,6 +106,14 @@ queuing system for server jobs.</p>
 <a class="reference external" href="https://nexpy.github.io/nexpy/">nexusformat</a> file-locking system.
 Locked files can be viewed, and removed if they are stale, using the
 “Show File Locks” dialog in the <em>NeXpy</em> “File” menu.</p>
+</div></blockquote>
+<p><strong>nxcatalog.db</strong></p>
+<blockquote>
+<div><p>An optional SQLite file containing the searchable catalog of
+experiments, parent files and scans, which is created by the “View
+Catalog” dialog or the <code class="docutils literal notranslate"><span class="pre">nxcatalog</span></code> command (see <a class="reference internal" href="#nxcatalog"><span class="std std-ref">nxcatalog Command</span></a>).
+It is only a summary of the contents of the NeXus files, which are
+never modified by it, so it can be deleted and rebuilt at any time.</p>
 </div></blockquote>
 <p><strong>parsl</strong></p>
 <blockquote>
@@ -455,12 +464,132 @@ stopped in the usual way from another terminal.</p>
 </pre></div>
 </div>
 </div>
+<div class="section" id="nxcatalog-command">
+<span id="nxcatalog"></span><h2>nxcatalog Command<a class="headerlink" href="#nxcatalog-command" title="Permalink to this headline">¶</a></h2>
+<p>Once many experiments have accumulated, finding a particular sample or
+checking which scans have been processed means opening files one at a
+time. The catalog is a SQLite database, <code class="docutils literal notranslate"><span class="pre">nxcatalog.db</span></code> in the
+<code class="docutils literal notranslate"><span class="pre">nxserver</span></code> directory, that summarizes every experiment, parent file,
+and scan below one or more <em>root directories</em>, including the sample
+metadata of each scan and the status of each workflow task. The
+<code class="docutils literal notranslate"><span class="pre">nxcatalog</span></code> command creates and updates it, and it is searched with
+the “View Catalog” dialog (see <a class="reference internal" href="#view-catalog"><span class="std std-ref">View Catalog</span></a>).</p>
+<p>Each root directory contains experiment directories, one level below it.
+Data spread over several disks are catalogued by adding the top-level
+directory of each disk as a root. The workflow status is always read
+from the scan files, and the catalog never writes into an experiment
+tree.</p>
+<p>For example, to create the catalog from two disks:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span>$ nxcatalog --add-root /disk1 --add-root /disk2
+</pre></div>
+</div>
+<p>Subsequent updates only reread files that have changed, so they are
+much quicker than the first scan:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span>$ nxcatalog --update
+</pre></div>
+</div>
+<p>For each scan, the catalog also records which of the external files
+written by the <code class="docutils literal notranslate"><span class="pre">nxload</span></code>, <code class="docutils literal notranslate"><span class="pre">nxprepare</span></code>, transform, combine, and PDF
+tasks are present in the scan directory. This listing is refreshed on
+every update. The catalog entry of a scan is also refreshed
+automatically whenever one of its workflow tasks ends, provided that the
+catalog has already been created.</p>
+<p>The command accepts the following options:</p>
+<dl class="simple">
+<dt><code class="docutils literal notranslate"><span class="pre">-a,</span> <span class="pre">--add-root</span> <span class="pre">DIRECTORY</span></code></dt><dd><p>Add a root directory, creating the catalog if necessary. It can be
+repeated.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">-r,</span> <span class="pre">--remove-root</span> <span class="pre">DIRECTORY</span></code></dt><dd><p>Remove a root directory and everything catalogued below it. It can
+be repeated.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">-u,</span> <span class="pre">--update</span></code></dt><dd><p>Update the catalog even if the roots are unchanged. This is the
+default.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">-l,</span> <span class="pre">--list</span></code></dt><dd><p>List the root directories and the number of experiments, parents,
+and scans, without updating the catalog.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">-n,</span> <span class="pre">--no-update</span></code></dt><dd><p>Change the root directories without updating the catalog.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">--rebuild</span></code></dt><dd><p>Rebuild the catalog from scratch instead of updating it.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">-D,</span> <span class="pre">--database</span> <span class="pre">FILE</span></code></dt><dd><p>Use another catalog file instead of <code class="docutils literal notranslate"><span class="pre">nxcatalog.db</span></code> in the server
+directory.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">-q,</span> <span class="pre">--quiet</span></code></dt><dd><p>Do not print progress or a summary.</p>
+</dd>
+</dl>
+<p>The exit code is 0 on success and 1 if a root directory could not be
+added or reached, or if the update failed. Folders that cannot be read
+are skipped and reported in the summary.</p>
+</div>
 <div class="section" id="server-menu">
 <h2>Server Menu<a class="headerlink" href="#server-menu" title="Permalink to this headline">¶</a></h2>
 <p>The <em>NXRefine</em> plugin to <em>NeXpy</em> installs a top-level menu labelled
 “Server”, which is used to launch and monitor data reduction operations performed as part of the workflow.</p>
+<div class="section" id="view-catalog">
+<span id="id2"></span><h3>View Catalog<a class="headerlink" href="#view-catalog" title="Permalink to this headline">¶</a></h3>
+<p>This dialog searches the catalog described in <a class="reference internal" href="#nxcatalog"><span class="std std-ref">nxcatalog Command</span></a>, so that
+scans can be found by sample rather than by directory. When it is
+launched, the root directories are listed at the top, with “Add Root”
+and “Remove Root” buttons. The first time that roots are added, or
+whenever files have been added elsewhere, click on “Update” to read only
+the files that have changed, or “Rebuild” to start again from scratch.
+Folders that cannot be read are skipped.</p>
+<p>The table has two tabs. “Scans” contains one row for each scan file,
+showing its experiment, sample, label, scan number, scan variable and
+value (by default the temperature), chemical formula, space group, and
+parent file, followed by a column for each workflow task. “Parents”
+contains one row for each parent file, showing the number of scans that
+are registered in it, selected for analysis, and linked, and its space
+group and unit cell parameters. Columns can be sorted by clicking on the
+header.</p>
+<p>Rows are filtered using the search box and menus above the table. The
+search matches the sample, label, formula, space group, and other
+descriptive columns, ignoring case and spaces, so <code class="docutils literal notranslate"><span class="pre">Fm-3m</span></code> matches
+<code class="docutils literal notranslate"><span class="pre">F</span> <span class="pre">m</span> <span class="pre">-3</span> <span class="pre">m</span></code>. Words are combined with AND, which can be omitted, and
+alternatives are separated by OR, which must be in capitals. A word
+starting with a minus sign must be absent, and a phrase in double quotes
+is treated as a single word, <em>e.g.</em>:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">cno</span> <span class="n">AND</span> <span class="n">bg_1</span> <span class="o">-</span><span class="n">highres</span> <span class="n">OR</span> <span class="s2">&quot;F d -3 m&quot;</span>
+</pre></div>
+</div>
+<p>The menus can also restrict the table to one experiment, and to the
+scans in which a chosen task is done or not done.</p>
+<p>A task cell is marked with a check when it is done and a half circle
+when it is in progress. Where a task writes external files, the colour
+of its cell shows whether they are present on disk: green if all of them
+are, orange if only some are, and red if the task was started but none
+are found. Hover over a cell to list the files that are present or
+missing. Hovering over any other cell displays the error, if the file
+could not be read. The status bar at the bottom shows the path of the
+selected row.</p>
+<p>The buttons below the table, which are also available from the context
+menu opened by right-clicking on a row, act on the selected row:</p>
+<dl class="simple">
+<dt><strong>Manage Workflows</strong></dt><dd><p>Opens the <a class="reference internal" href="#manage-workflows"><span class="std std-ref">Manage Workflows</span></a> dialog on the parent file of the
+selected row. A scan without a parent file opens the scan file itself.</p>
+</dd>
+<dt><strong>Create Parent</strong></dt><dd><p>Creates a parent file from a selected scan that does not have one,
+which is intended for files created before parent files were
+introduced. The prefix of the file name, <code class="docutils literal notranslate"><span class="pre">&lt;prefix&gt;_scans.nxs</span></code>,
+defaults to the sample name. The “Select Files” dialog is then opened
+to add the other scans of the sample to the new parent file.</p>
+</dd>
+<dt><strong>Initialize Scans</strong></dt><dd><p>Opens the “Initialize Scans” dialog on the file of the selected row.
+A scan that has a parent file is redirected to its parent.</p>
+</dd>
+<dt><strong>Open File</strong></dt><dd><p>Loads the file of the selected row in the <em>NeXpy</em> tree. Double-clicking
+on a row does the same.</p>
+</dd>
+<dt><strong>Refresh</strong></dt><dd><p>Reloads the tables from the catalog without rereading any files.</p>
+</dd>
+</dl>
+<div class="figure align-center">
+<a class="reference internal image-reference" href="_images/view-catalog.png"><img alt="_images/view-catalog.png" src="_images/view-catalog.png" style="width: 95%;" /></a>
+</div>
+</div>
 <div class="section" id="manage-workflows">
-<span id="id2"></span><h3>Manage Workflows<a class="headerlink" href="#manage-workflows" title="Permalink to this headline">¶</a></h3>
+<span id="id3"></span><h3>Manage Workflows<a class="headerlink" href="#manage-workflows" title="Permalink to this headline">¶</a></h3>
 <p>This dialog shows the workflow status for all the scans stored in a
 particular sample directory, and is the GUI counterpart of the
 command-line scripts described in <a class="reference internal" href="reduction.html"><span class="doc">Data Reduction</span></a>. When the dialog is
@@ -598,7 +727,7 @@ buttons are enabled whenever a server process is recorded, even if it
 was started on a different login node, since all nodes share the same
 queue.</p>
 <div class="section" id="stopping-resuming-and-aborting">
-<span id="id3"></span><h4>Stopping, Resuming, and Aborting<a class="headerlink" href="#stopping-resuming-and-aborting" title="Permalink to this headline">¶</a></h4>
+<span id="id4"></span><h4>Stopping, Resuming, and Aborting<a class="headerlink" href="#stopping-resuming-and-aborting" title="Permalink to this headline">¶</a></h4>
 <p>The four server control buttons correspond to increasingly forceful
 ways of ending a server, and to one way of reversing a stop. Each is
 also available from the command line (see <a class="reference internal" href="#nxserver"><span class="std std-ref">nxserver Command</span></a>).</p>
@@ -674,7 +803,9 @@ dialog stops a <code class="docutils literal notranslate"><span class="pre">dire
 </ul>
 </li>
 <li><a class="reference internal" href="#nxserver-command">nxserver Command</a></li>
+<li><a class="reference internal" href="#nxcatalog-command">nxcatalog Command</a></li>
 <li><a class="reference internal" href="#server-menu">Server Menu</a><ul>
+<li><a class="reference internal" href="#view-catalog">View Catalog</a></li>
 <li><a class="reference internal" href="#manage-workflows">Manage Workflows</a><ul>
 <li><a class="reference internal" href="#workflow-columns">Workflow Columns</a></li>
 <li><a class="reference internal" href="#checkbox-colors">Checkbox Colors</a></li>
@@ -734,7 +865,7 @@ dialog stops a <code class="docutils literal notranslate"><span class="pre">dire
         <li class="right" >
           <a href="reduction.html" title="Data Reduction"
              >previous</a> |</li>
-        <li class="nav-item nav-item-0"><a href="index.html">NXRefine 1.0.0b2 documentation</a> &#187;</li>
+        <li class="nav-item nav-item-0"><a href="index.html">NXRefine 1.0.0 documentation</a> &#187;</li>
         <li class="nav-item nav-item-this"><a href="">Server Management</a></li> 
       </ul>
     </div>
