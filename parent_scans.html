@@ -177,12 +177,15 @@ the parent registry <em>and</em> stamps the back-pointer into the scan file.</p>
 <p><code class="docutils literal notranslate"><span class="pre">src/nxrefine/plugins/refine/initialize_scans.py</span></code> is a hub for a chosen
 parent: pick/create a subentry, then open <strong>Select Files</strong>, <strong>Edit Settings</strong>,
 <strong>Define Lattice</strong>, <strong>Setup Transforms</strong>, or <strong>Copy NeXus File</strong>.</p>
-<p><strong>Select Files</strong> (<code class="docutils literal notranslate"><span class="pre">select_files.py</span></code>, <code class="docutils literal notranslate"><span class="pre">FilesDialog</span></code>) shows two checkbox
-lists: the already-registered <strong>Scan Files</strong> (pre-checked per <code class="docutils literal notranslate"><span class="pre">selected</span></code>)
-and the unregistered <strong>Other Files</strong> (<code class="docutils literal notranslate"><span class="pre">other_scan_files</span></code>). On <code class="docutils literal notranslate"><span class="pre">accept</span></code> it
-toggles <code class="docutils literal notranslate"><span class="pre">selected</span></code> in place for existing scans (by <code class="docutils literal notranslate"><span class="pre">index</span></code>) and calls
-<code class="docutils literal notranslate"><span class="pre">add_scan</span></code> for newly chosen files, then consolidates data on a background
-thread (<code class="docutils literal notranslate"><span class="pre">ScanDataWorker</span></code> -&gt; <code class="docutils literal notranslate"><span class="pre">update_scan_data</span></code>).</p>
+<p><strong>Select Files</strong> (<code class="docutils literal notranslate"><span class="pre">select_files.py</span></code>, <code class="docutils literal notranslate"><span class="pre">FilesDialog</span></code>) shows three tabs: the
+registered scans that are <strong>Selected</strong> and <strong>Unselected</strong> (according to
+<code class="docutils literal notranslate"><span class="pre">selected</span></code>) and the unregistered <strong>Other Files</strong> (<code class="docutils literal notranslate"><span class="pre">other_scan_files</span></code>).
+The tab that contains a file is its state, and the checkboxes only mark the
+files that the buttons move to another tab. On <code class="docutils literal notranslate"><span class="pre">accept</span></code> it removes scans
+moved to <strong>Other Files</strong>, calls <code class="docutils literal notranslate"><span class="pre">add_scan</span></code> for files moved from it, and
+sets <code class="docutils literal notranslate"><span class="pre">selected</span></code> in place for each registered scan (by <code class="docutils literal notranslate"><span class="pre">index</span></code>) from its
+tab, then consolidates data on a background thread (<code class="docutils literal notranslate"><span class="pre">ScanDataWorker</span></code> -&gt;
+<code class="docutils literal notranslate"><span class="pre">update_scan_data</span></code>).</p>
 </div>
 </div>
 <div class="section" id="nxreduce-and-the-parent">
