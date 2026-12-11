@@ -127,15 +127,27 @@ disk.
 The dialog then offers the following actions, each opening its own
 sub-dialog.
 
-:Select Files: Registers or de-registers which scan files belong to the
-               parent, and re-syncs the registry with scan files that
-               already record this parent as theirs but were copied in
-               separately. See "Reconciling a copied parent" in
-               :doc:`parent_scans` for how this reconciliation works.
+:Select Files: Chooses which scan files belong to the parent and which of
+               them are used in the analysis. Scan files that already
+               record this parent as theirs but were copied in
+               separately are found automatically. See "Reconciling a
+               copied parent" in :doc:`parent_scans` for how this works.
 
 .. figure:: /images/select-files.png
    :align: center
    :width: 80%
+
+The scan files are divided between three tabs. **Selected** lists the
+scans that are in the parent and are used in the analysis, **Unselected**
+lists the scans that are in the parent but are currently excluded, and
+**Other Files** lists the remaining scan files in the directory. A
+scan's state is determined by the tab that it is in. The checkboxes only
+mark which files the buttons below the list will act on, so they have no
+other meaning.
+
+Nothing is changed until "Save" is clicked. If scans are being added or
+removed, or no scans are selected, a summary of the changes is shown to be
+confirmed first.
 
 .. note:: If a single scan file was selected, this dialog will not be 
           available.

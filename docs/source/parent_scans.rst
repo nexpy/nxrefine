@@ -149,12 +149,15 @@ The Initialize Scans and Select Files dialogs
 parent: pick/create a subentry, then open **Select Files**, **Edit Settings**,
 **Define Lattice**, **Setup Transforms**, or **Copy NeXus File**.
 
-**Select Files** (``select_files.py``, ``FilesDialog``) shows two checkbox
-lists: the already-registered **Scan Files** (pre-checked per ``selected``)
-and the unregistered **Other Files** (``other_scan_files``). On ``accept`` it
-toggles ``selected`` in place for existing scans (by ``index``) and calls
-``add_scan`` for newly chosen files, then consolidates data on a background
-thread (``ScanDataWorker`` -> ``update_scan_data``).
+**Select Files** (``select_files.py``, ``FilesDialog``) shows three tabs: the
+registered scans that are **Selected** and **Unselected** (according to
+``selected``) and the unregistered **Other Files** (``other_scan_files``).
+The tab that contains a file is its state, and the checkboxes only mark the
+files that the buttons move to another tab. On ``accept`` it removes scans
+moved to **Other Files**, calls ``add_scan`` for files moved from it, and
+sets ``selected`` in place for each registered scan (by ``index``) from its
+tab, then consolidates data on a background thread (``ScanDataWorker`` ->
+``update_scan_data``).
 
 ``NXReduce`` and the parent
 ===========================
