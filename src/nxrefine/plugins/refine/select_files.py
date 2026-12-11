@@ -21,8 +21,12 @@ from nxrefine.nxparent import NXParent
 # Keeps ScanDataWorker instances alive until their background thread finishes.
 _active_workers = set()
 
-SCANS = 'scans'
+SELECTED = 'selected'
+UNSELECTED = 'unselected'
 OTHERS = 'others'
+TABS = (SELECTED, UNSELECTED, OTHERS)
+TAB_LABELS = {SELECTED: 'Selected', UNSELECTED: 'Unselected',
+              OTHERS: 'Other Files'}
 
 
 class ScanDataWorker(QtCore.QObject):
@@ -52,29 +56,41 @@ class ScanDataWorker(QtCore.QObject):
 
 
 class ScanSelection:
-    """The files in the Scan Files and Other Files tabs and their checks.
+    """The files in the Selected, Unselected and Other Files tabs.
 
     Each tab is a dictionary of file names, in natural order, whose values
-    are whether the file is checked. In the Scan Files tab, a checked file
-    is selected in the parent. Files are moved between the tabs without
-    changing any file until the changes are applied.
+    are whether the file is checked. The tab that contains a file is its
+    state: the Selected and Unselected tabs contain the scans that are
+    registered in the parent, and the Other Files tab contains the other
+    scan files in the directory. A check only marks a file to be moved to
+    another tab. Files are moved without changing any file until the
+    changes are applied.
 
     Parameters
     ----------
-    scans : dict
-        File names of the scans in the parent, and whether each is
-        selected.
+    selected : dict
+        File names of the scans in the parent that are selected, and
+        whether each is checked.
+    unselected : dict
+        File names of the scans in the parent that are not selected, and
+        whether each is checked.
     others : dict
         File names of the other files, and whether each is checked.
     """
 
-    def __init__(self, scans, others):
-        self.original = dict(scans)
-        self.tabs = {SCANS: dict(scans), OTHERS: dict(others)}
+    def __init__(self, selected, unselected, others):
+        self.original = {name: True for name in selected}
+        self.original.update({name: False for name in unselected})
+        self.tabs = {SELECTED: dict(selected), UNSELECTED: dict(unselected),
+                     OTHERS: dict(others)}
 
     @property
-    def scans(self):
-        return self.tabs[SCANS]
+    def selected(self):
+        return self.tabs[SELECTED]
+
+    @property
+    def unselected(self):
+        return self.tabs[UNSELECTED]
 
     @property
     def others(self):
@@ -95,23 +111,21 @@ class ScanSelection:
         for name in self.tabs[tab]:
             self.tabs[tab][name] = bool(text) and text in name.lower()
 
-    def move(self, source):
-        """Move the checked files of a tab to the other tab.
+    def move(self, source, target):
+        """Move the checked files of a tab to another tab.
 
-        The moved files are checked, so a file added to the scans is
-        selected.
+        The moved files are unchecked, so that they are not moved again.
 
         Returns
         -------
         list of str
             The names of the files that were moved.
         """
-        target = OTHERS if source == SCANS else SCANS
         moved = [name for name, checked in self.tabs[source].items()
                  if checked]
         for name in moved:
             del self.tabs[source][name]
-            self.tabs[target][name] = True
+            self.tabs[target][name] = False
         self.tabs[target] = dict(sorted(self.tabs[target].items(),
                                         key=lambda item: natural_sort(item[0])))
         return moved
@@ -119,29 +133,49 @@ class ScanSelection:
     @property
     def removed(self):
         """Names of the scans that are now in the Other Files tab."""
-        return [name for name in self.original if name not in self.scans]
+        return [name for name in self.original
+                if name not in self.selected and name not in self.unselected]
 
     @property
     def added(self):
-        """Names of the other files that are now in the Scan Files tab."""
-        return [name for name in self.scans if name not in self.original]
+        """Names of the other files that are now in the parent."""
+        return [name for name in (*self.selected, *self.unselected)
+                if name not in self.original]
 
     @property
     def modified(self):
-        """True if a file has been moved or a scan selection changed."""
+        """True if a file has been moved to or from the parent."""
         return bool(self.removed or self.added or any(
-            self.scans[name] != selected
+            (name in self.selected) != selected
             for name, selected in self.original.items()
-            if name in self.scans))
+            if name in self.selected or name in self.unselected))
+
+    @property
+    def needs_confirmation(self):
+        """True if scans are to be added or removed or none are selected."""
+        return bool(self.removed or self.added
+                    or (self.unselected and not self.selected))
+
+    def summary(self):
+        """Return a description of the changes to be saved."""
+        message = (f"{len(self.selected)} scans selected, "
+                   f"{len(self.unselected)} unselected")
+        if self.removed:
+            message += f"; removing {len(self.removed)}"
+        if self.added:
+            message += f"; adding {len(self.added)}"
+        if not self.selected:
+            message += "\nNo scans are selected."
+        return message
 
 
 class FilesDialog(NXDialog):
     """Choose the scans of a parent file and which of them are selected.
 
-    The Scan Files tab lists the scans that are registered in the parent
-    and the Other Files tab lists the other scan files in the directory.
-    Checked files can be moved between the tabs. Nothing is changed until
-    the dialog is saved.
+    The Selected and Unselected tabs list the scans that are registered
+    in the parent and the Other Files tab lists the other scan files in
+    the directory. The checked files of a tab are moved to another tab by
+    its buttons. Nothing is changed until the dialog is saved.
     """
 
     def __init__(self, scans_file, subentry=None):
@@ -149,19 +183,20 @@ class FilesDialog(NXDialog):
         self.parent = NXParent(scans_file, subentry=subentry)
         self.parent.sync_scans()   # register copied scans that name this parent
 
-        scans = {self.parent.scan_file(scan).name: bool(selected)
-                 for scan, selected
-                 in zip(self.parent.scans, self.parent.selected)}
-        default = len(scans) == 0
+        selected, unselected = {}, {}
+        for scan, is_selected in zip(self.parent.scans, self.parent.selected):
+            files = selected if is_selected else unselected
+            files[self.parent.scan_file(scan).name] = False
+        default = not (selected or unselected)
         others = {filename.name: default
                   for filename in self.parent.other_scan_files}
-        self.selection = ScanSelection(scans, others)
+        self.selection = ScanSelection(selected, unselected, others)
 
-        self.areas = {SCANS: NXScrollArea(), OTHERS: NXScrollArea()}
+        self.areas = {tab: NXScrollArea() for tab in TABS}
         self.grids = {}
         self.tabs_widget = QtWidgets.QTabWidget()
-        self.tabs_widget.addTab(self.areas[SCANS], 'Scan Files')
-        self.tabs_widget.addTab(self.areas[OTHERS], 'Other Files')
+        for tab in TABS:
+            self.tabs_widget.addTab(self.areas[tab], TAB_LABELS[tab])
         self.tabs_widget.currentChanged.connect(self.update_buttons)
 
         self.match_box = NXLineEdit()
@@ -169,17 +204,24 @@ class FilesDialog(NXDialog):
         self.match_box.setToolTip(
             'Check the files in this tab with names containing this text')
         self.match_box.textChanged.connect(self.match_files)
-        self.remove_button = NXPushButton('Remove Scan', self.remove_scans)
-        self.add_button = NXPushButton('Add Scan', self.add_scans)
+        self.buttons = {
+            'deselect': NXPushButton(
+                'Deselect Scan',
+                lambda: self.move_files(SELECTED, UNSELECTED)),
+            'select': NXPushButton(
+                'Select Scan',
+                lambda: self.move_files(UNSELECTED, SELECTED)),
+            'remove': NXPushButton('Remove Scan', self.remove_scans),
+            'add': NXPushButton(
+                'Add Scan', lambda: self.move_files(OTHERS, SELECTED))}
 
         self.set_layout(
             self.tabs_widget,
-            self.make_layout(NXPushButton('Select All', self.select_all),
-                             NXPushButton('Deselect All', self.deselect_all),
+            self.make_layout(NXPushButton('Check All', self.check_all),
+                             NXPushButton('Uncheck All', self.uncheck_all),
                              NXLabel('Name Contains'), self.match_box,
                              align='center'),
-            self.make_layout(self.remove_button, self.add_button,
-                             align='center'),
+            self.make_layout(*self.buttons.values(), align='center'),
             self.close_layout(save=True))
         self.set_title('Select Files')
         self.setMinimumWidth(450)
@@ -188,11 +230,11 @@ class FilesDialog(NXDialog):
 
     @property
     def current_tab(self):
-        return SCANS if self.tabs_widget.currentIndex() == 0 else OTHERS
+        return TABS[self.tabs_widget.currentIndex()]
 
     def refresh_tabs(self):
-        """Rebuild the grids of both tabs from the selection."""
-        for tab in (SCANS, OTHERS):
+        """Rebuild the grids of all the tabs from the selection."""
+        for tab in TABS:
             files = self.selection.tabs[tab]
             if files:
                 grid = GridParameters()
@@ -207,19 +249,21 @@ class FilesDialog(NXDialog):
                 widget.set_layout(NXLabel('No files', align='center'))
             self.grids[tab] = grid
             self.areas[tab].setWidget(widget)
-        self.tabs_widget.setTabText(
-            0, f'Scan Files ({len(self.selection.scans)})')
-        self.tabs_widget.setTabText(
-            1, f'Other Files ({len(self.selection.others)})')
+        for index, tab in enumerate(TABS):
+            self.tabs_widget.setTabText(
+                index, f'{TAB_LABELS[tab]} ({len(self.selection.tabs[tab])})')
         self.update_buttons()
 
     def update_buttons(self, *args):
-        """Show the button that moves files from the current tab."""
-        self.remove_button.setVisible(self.current_tab == SCANS)
-        self.add_button.setVisible(self.current_tab == OTHERS)
+        """Show the buttons that move the checked files of the current tab."""
+        visible = {SELECTED: ('deselect', 'remove'),
+                   UNSELECTED: ('select', 'remove'),
+                   OTHERS: ('add',)}[self.current_tab]
+        for key, button in self.buttons.items():
+            button.setVisible(key in visible)
 
     def read_checks(self):
-        """Copy the checkboxes of both tabs to the selection."""
+        """Copy the checkboxes of all the tabs to the selection."""
         for tab, grid in self.grids.items():
             if grid is not None:
                 for name in grid:
@@ -232,11 +276,11 @@ class FilesDialog(NXDialog):
             for name in grid:
                 grid[name].vary = self.selection.tabs[tab][name]
 
-    def select_all(self):
+    def check_all(self):
         self.selection.set_all(self.current_tab, True)
         self.show_checks(self.current_tab)
 
-    def deselect_all(self):
+    def uncheck_all(self):
         self.selection.set_all(self.current_tab, False)
         self.show_checks(self.current_tab)
 
@@ -244,26 +288,31 @@ class FilesDialog(NXDialog):
         self.selection.match(self.current_tab, self.match_box.text())
         self.show_checks(self.current_tab)
 
-    def remove_scans(self):
+    def move_files(self, source, target):
+        """Move the checked files of one tab to another."""
         self.read_checks()
-        self.selection.move(SCANS)
+        self.selection.move(source, target)
         self.refresh_tabs()
 
-    def add_scans(self):
-        self.read_checks()
-        self.selection.move(OTHERS)
-        self.refresh_tabs()
+    def remove_scans(self):
+        """Move the checked scans of the current tab to Other Files."""
+        self.move_files(self.current_tab, OTHERS)
 
     def accept(self):
         """Apply the changes to the parent and its scan files.
 
-        Scans moved to Other Files are removed from the parent and files
-        moved to Scan Files are added to it, unless they belong to another
-        parent that is not to be replaced. The selection of the scans is
-        then written to the parent.
+        If scans are to be added or removed, or none are selected, the
+        changes are summarized and confirmed first. Scans moved to Other
+        Files are removed from the parent and files moved from it are
+        added to it, unless they belong to another parent that is not to
+        be replaced. The scans in the Selected tab are then selected in
+        the parent and those in the Unselected tab are not.
         """
         self.read_checks()
         selection = self.selection
+        if selection.needs_confirmation and not confirm_action(
+                'Save Changes?', selection.summary()):
+            return
         try:
             modified = selection.modified
             if selection.removed:
@@ -293,7 +342,9 @@ class FilesDialog(NXDialog):
         with self.parent.root as root:
             self.parent.refresh()
             scan_info = root[f'{self.parent.entry_path}/nxscans']
-            for name, checked in self.selection.scans.items():
-                stem = Path(name).stem
-                if name not in skipped and stem in self.parent.scans:
-                    scan_info['selected'][self.parent.index(stem)] = checked
+            for tab in (SELECTED, UNSELECTED):
+                for name in self.selection.tabs[tab]:
+                    stem = Path(name).stem
+                    if name not in skipped and stem in self.parent.scans:
+                        scan_info['selected'][self.parent.index(stem)] = (
+                            tab == SELECTED)
