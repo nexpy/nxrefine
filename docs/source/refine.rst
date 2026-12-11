@@ -238,4 +238,4 @@ builds the mask and "Plot Mask" displays it.
 
 .. figure:: /images/prepare-3d-mask.png
    :align: center
-   :width: 80%
+   :width: 90%
