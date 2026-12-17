@@ -525,3 +525,20 @@ def test_unreadable_folders_keep_their_rows(catalog, data_tree, unreadable):
 
 def test_readable_tree_has_no_denied_folders(catalog):
     assert catalog.scan_tree()['denied'] == []
+
+
+def test_rows_are_in_natural_order(tmp_path):
+    label = tmp_path / 'exp1' / 'sample' / 'label'
+    (tmp_path / 'exp1' / 'tasks').mkdir(parents=True)
+    label.mkdir(parents=True)
+    temperatures = [300, 30, 3, 100]
+    for temperature in temperatures:
+        make_scan(label / f'sample_{temperature}K.nxs', float(temperature),
+                  parent=None)
+    catalog = NXCatalog(tmp_path / 'server' / 'nxcatalog.db')
+    catalog.add_root(tmp_path)
+    catalog.scan_tree()
+
+    scans = [row['scan'] for row in catalog.get_scans()]
+
+    assert scans == ['3K', '30K', '100K', '300K']
