@@ -13,6 +13,7 @@ from nexpy.gui.pyqt import QtCore, QtGui, QtWidgets
 from nexpy.gui.utils import report_error
 from nexpy.gui.widgets import NXDialog, NXLabel, NXLineEdit, NXPushButton
 from nexusformat.nexus import NeXusError
+from nexusformat.nexus.tree import natural_sort
 
 from nxrefine.nxcatalog import CATALOG_FILE, NXCatalog, file_summary
 from nxrefine.nxdatabase import DONE, IN_PROGRESS, NOT_STARTED, NXDatabase
@@ -263,6 +264,20 @@ class CatalogFilter(QtCore.QSortFilterProxyModel):
         for key, value in filters.items():
             setattr(self, key, value)
         self.invalidateFilter()
+
+    def lessThan(self, left, right):
+        """Return True if the left item sorts before the right item.
+
+        Strings are compared in natural order, so that numbers within them
+        are ordered by value, e.g., '30K' sorts before '300K' and 'bg_2'
+        before 'bg_10'. All other values, including empty ones, are
+        compared by the default method of the proxy model.
+        """
+        left_value = left.data(self.sortRole())
+        right_value = right.data(self.sortRole())
+        if isinstance(left_value, str) and isinstance(right_value, str):
+            return natural_sort(left_value) < natural_sort(right_value)
+        return super().lessThan(left, right)
 
     def filterAcceptsRow(self, row, parent):
         data = self.sourceModel().rows[row]

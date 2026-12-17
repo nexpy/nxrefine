@@ -54,6 +54,7 @@ import stat
 from pathlib import Path
 
 from nexusformat.nexus import NeXusError, NXLock, nxload
+from nexusformat.nexus.tree import natural_sort
 from sqlalchemy import (Boolean, Column, Float, ForeignKey, Integer, String,
                         Text, UniqueConstraint, create_engine, func, inspect,
                         text)
@@ -1010,16 +1011,16 @@ class NXCatalog:
         """Return one dictionary per scan, with its experiment and parent.
 
         The parent columns are prefixed with ``parent_`` and are None for a
-        scan that has no parent.
+        scan that has no parent. The rows are in natural order of the
+        experiment, sample, label and scan, so that, for example, '30K'
+        precedes '300K'.
         """
         rows = []
         with self.Session() as session:
             query = (session.query(Scan, Experiment, Root, Parent)
                      .join(Experiment, Scan.experiment_id == Experiment.id)
                      .join(Root, Experiment.root_id == Root.id)
-                     .outerjoin(Parent, Scan.parent_id == Parent.id)
-                     .order_by(Experiment.name, Scan.sample, Scan.label,
-                               Scan.scan))
+                     .outerjoin(Parent, Scan.parent_id == Parent.id))
             for scan, experiment, root, parent in query:
                 row = {c.name: getattr(scan, c.name)
                        for c in Scan.__table__.columns}
@@ -1037,7 +1038,9 @@ class NXCatalog:
                         getattr(parent, column) if parent is not None
                         else None)
                 rows.append(row)
-        return rows
+        return sorted(rows, key=lambda row: tuple(
+            natural_sort(row[key] or '')
+            for key in ('experiment', 'sample', 'label', 'scan')))
 
     def get_experiments(self):
         """Return the experiments in the catalog."""
@@ -1060,8 +1063,7 @@ class NXCatalog:
                           .group_by(Scan.parent_id))
             query = (session.query(Parent, Experiment, Root)
                      .join(Experiment, Parent.experiment_id == Experiment.id)
-                     .join(Root, Experiment.root_id == Root.id)
-                     .order_by(Experiment.name, Parent.path))
+                     .join(Root, Experiment.root_id == Root.id))
             rows = []
             for parent, experiment, root in query:
                 row = {c.name: getattr(parent, c.name)
@@ -1071,4 +1073,5 @@ class NXCatalog:
                 row['file'] = os.path.basename(parent.path)
                 row['n_linked'] = counts.get(parent.id, 0)
                 rows.append(row)
-            return rows
+            return sorted(rows, key=lambda row: (
+                natural_sort(row['experiment']), natural_sort(row['path'])))
