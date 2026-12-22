@@ -3371,7 +3371,8 @@ class NXMultiReduce(NXReduce):
         symm_root['entry/data'] = NXdata()
         transform = self.find_group(self.transform_path)
         symmetry = NXSymmetry(transform,
-                              laue_group=self.refine.laue_group)
+                              laue_group=self.refine.laue_group,
+                              space_group=self.refine.space_group)
         symm_result = symmetry.symmetrize(entries=True)
         self.log(f"{self.title}: Symmetry operations completed "
                  f"({timeit.default_timer()-tic:g} seconds)")
