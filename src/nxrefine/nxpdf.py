@@ -134,7 +134,8 @@ class NXPDF:
         symm_root['entry/data'] = NXdata()
         if self.symmetrize_data:
             symmetry = NXSymmetry(self.entry['transform'],
-                                  laue_group=self.refine.laue_group)
+                                  laue_group=self.refine.laue_group,
+                                  space_group=self.refine.space_group)
             symm_root['entry/data/data'] = symmetry.symmetrize(entries=True)
         else:
             symm_root['entry/data/data'] = np.nan_to_num(
